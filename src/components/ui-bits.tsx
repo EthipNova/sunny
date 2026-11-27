@@ -12,6 +12,7 @@ const STATUS_COLORS: Record<OrderStatus, string> = {
   ready: "bg-green-100 text-green-800",
   served: "bg-emerald-100 text-emerald-800",
   completed: "bg-zinc-100 text-zinc-600",
+  cancelled: "bg-red-100 text-red-800",
 };
 
 export function StatusBadge({ status }: { status: OrderStatus }) {

@@ -25,13 +25,13 @@ export const SEED_MENU: MenuItem[] = [
 ];
 
 export const SEED_STAFF: Staff[] = [
-  { id: "s1", name: "Abebe Kebede", role: "waiter", username: "waiter1", password: "sunny123", active: true, phone: "0911-234-567" },
-  { id: "s2", name: "Sara Tesfaye", role: "waiter", username: "waiter2", password: "sunny123", active: true, phone: "0912-345-678" },
-  { id: "s3", name: "Dawit Alemu", role: "waiter", username: "waiter3", password: "sunny123", active: true, phone: "0913-456-789" },
-  { id: "s4", name: "Hana Girma", role: "chef", username: "chef1", password: "sunny123", active: true, phone: "0914-567-890" },
-  { id: "s5", name: "Yonas Bekele", role: "chef", username: "chef2", password: "sunny123", active: true, phone: "0915-678-901" },
-  { id: "s6", name: "Meron Solomon", role: "cashier", username: "cashier1", password: "sunny123", active: true, phone: "0916-789-012" },
-  { id: "s7", name: "Kidus Haile", role: "admin", username: "admin", password: "sunny123", active: true, phone: "0917-890-123" },
+  { id: "s1", name: "Abebe Kebede", role: "waiter", username: "waiter1", password: "pbkdf2:100000:7de194a187ffde0e25d49b90d79e841f:8c922224298fade7fe6a9ad9c0aa085b57713f7e7fec2dd581364c02baf99312", active: true, phone: "0911-234-567" },
+  { id: "s2", name: "Sara Tesfaye", role: "waiter", username: "waiter2", password: "pbkdf2:100000:6f716991af640f7f1cba13d62367d2f2:eab37096d4d6c6c2081ea83b9ffaacd0bda312d911fb99be00ab23d6d2f3f58c", active: true, phone: "0912-345-678" },
+  { id: "s3", name: "Dawit Alemu", role: "waiter", username: "waiter3", password: "pbkdf2:100000:b50e6bedae842dfbe5803d8ac1d52014:320e6e0e3795263a87a3f65ac9305d998b8171089aa373836391a2eb11631c7b", active: true, phone: "0913-456-789" },
+  { id: "s4", name: "Hana Girma", role: "chef", username: "chef1", password: "pbkdf2:100000:d93fef9f2b96ce12580c3eb3583abcbe:f1c75813e3e0a18cc1a9ac4171d234301bbeb9b6e8a0cb0bff5a80b1b731183a", active: true, phone: "0914-567-890" },
+  { id: "s5", name: "Yonas Bekele", role: "chef", username: "chef2", password: "pbkdf2:100000:a887229d003bae1a8f89f7ae4dc214df:fa0c87446af0ba0c08a19dbd1ab6fbf72aed413fbfa4413a65527e7203264c36", active: true, phone: "0915-678-901" },
+  { id: "s6", name: "Meron Solomon", role: "cashier", username: "cashier1", password: "pbkdf2:100000:700d35f88cb8ca23acdb30d0109ff585:e49dff4f889052148c93f5ddd51b8ea9f2020c25f6eb92da309c7cd0ff88f61e", active: true, phone: "0916-789-012" },
+  { id: "s7", name: "Kidus Haile", role: "admin", username: "admin", password: "pbkdf2:100000:8ca067b31dcefa29c9841d5d386fa477:2a089d4489034c77a358fc7a83a83dc5f6de17f936c0d045afb278290944b996", active: true, phone: "0917-890-123" },
 ];
 
 function makeOrder(overrides: Partial<Order> & { id: string; table: number; waiterId: string; waiterName: string; items: Order["items"] }): Order {

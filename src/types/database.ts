@@ -1,0 +1,246 @@
+/**
+ * TypeScript Data Contracts for Sunny Burger Database (Supabase / PostgreSQL)
+ * Based on the authoritative schema definition and live Supabase tables.
+ */
+
+export type UserRole = "waiter" | "chef" | "cashier" | "admin";
+
+export type OrderType = "dine_in" | "takeaway";
+
+export type OrderStatusDb =
+  | "placed"
+  | "submitted"
+  | "received"
+  | "accepted"
+  | "preparing"
+  | "ready"
+  | "served"
+  | "completed"
+  | "cancelled";
+
+export type PaymentStatusDb =
+  | "unpaid"
+  | "pending"
+  | "awaiting_verification"
+  | "verified"
+  | "partially_paid"
+  | "paid"
+  | "rejected"
+  | "refunded";
+
+export type PaymentMethodDb = "cash" | "telebirr" | "cbe_birr";
+
+export type TableStatus = "available" | "occupied" | "reserved" | "maintenance";
+
+export type BillRequestStatus = "pending" | "approved" | "rejected";
+
+export type BillStatusDb = "issued" | "partially_paid" | "paid" | "cancelled";
+
+// ─── 1. profiles ───
+export interface ProfileDb {
+  id: string; // UUID references auth.users.id
+  full_name: string;
+  email: string;
+  password_hash?: string;
+  phone?: string;
+  role: UserRole;
+  avatar_url?: string;
+  is_active: boolean;
+  created_at: string;
+  updated_at?: string;
+}
+
+// ─── 2. restaurant_tables ───
+export interface RestaurantTableDb {
+  id: number;
+  table_number: string;
+  capacity: number;
+  status: TableStatus;
+  location?: string;
+  is_active: boolean;
+  created_at?: string;
+}
+
+// ─── 3. menu_categories ───
+export interface MenuCategoryDb {
+  id: number;
+  name: string;
+  description?: string;
+  image_url?: string;
+  display_order: number;
+  is_active: boolean;
+  created_at?: string;
+}
+
+// ─── 4. menu_items ───
+export interface MenuItemDb {
+  id: number;
+  category_id: number;
+  name: string;
+  description?: string;
+  image_url?: string;
+  price: number;
+  is_available: boolean;
+  created_by?: string;
+  created_at?: string;
+  updated_at?: string;
+  // Join helper
+  category?: MenuCategoryDb;
+}
+
+// ─── 5. orders ───
+export interface OrderDb {
+  id: number;
+  order_number: string;
+  table_id: number | null;
+  waiter_id: string;
+  order_type: OrderType;
+  order_status: OrderStatusDb;
+  payment_status: PaymentStatusDb;
+  notes?: string;
+  subtotal: number;
+  discount_amount?: number;
+  tax_amount?: number;
+  service_charge?: number;
+  total_amount: number;
+  created_at: string;
+  updated_at?: string;
+  // Joined relations
+  table?: RestaurantTableDb;
+  waiter?: ProfileDb;
+  order_items?: OrderItemDb[];
+  bill_requests?: BillRequestDb[];
+  bills?: BillDb[];
+}
+
+// ─── 6. order_items ───
+export interface OrderItemDb {
+  id: number;
+  order_id: number;
+  menu_item_id: number;
+  item_name: string;
+  quantity: number;
+  unit_price: number;
+  line_total: number;
+  special_instructions?: string;
+  created_at?: string;
+  // Joined relation
+  menu_item?: MenuItemDb;
+}
+
+// ─── 7. order_status_history ───
+export interface OrderStatusHistoryDb {
+  id: number;
+  order_id: number;
+  previous_status?: string;
+  new_status: string;
+  changed_by: string;
+  notes?: string;
+  changed_at: string;
+}
+
+// ─── 8. bill_requests ───
+export interface BillRequestDb {
+  id: number;
+  order_id: number;
+  requested_by: string;
+  reviewed_by?: string;
+  status: BillRequestStatus;
+  request_note?: string;
+  rejection_reason?: string;
+  requested_at: string;
+  reviewed_at?: string;
+}
+
+// ─── 9. bills ───
+export interface BillDb {
+  id: number;
+  order_id: number;
+  bill_request_id?: number;
+  prepared_by: string;
+  subtotal: number;
+  discount_amount?: number;
+  tax_amount?: number;
+  service_charge?: number;
+  total_amount: number;
+  status: BillStatusDb;
+  created_at: string;
+  updated_at?: string;
+  bill_items?: BillItemDb[];
+}
+
+// ─── 10. bill_items ───
+export interface BillItemDb {
+  id: number;
+  bill_id: number;
+  menu_item_id?: number;
+  item_name: string;
+  quantity: number;
+  unit_price: number;
+  line_total: number;
+}
+
+// ─── 11. payments ───
+export interface PaymentDb {
+  id: number;
+  bill_id: number;
+  cashier_id: string;
+  payment_method: PaymentMethodDb;
+  amount: number;
+  transaction_reference?: string;
+  status: PaymentStatusDb;
+  amount_received?: number;
+  change_amount?: number;
+  verified_by?: string;
+  verified_at?: string;
+  created_at: string;
+}
+
+// ─── 12. notifications ───
+export interface NotificationDb {
+  id: number;
+  recipient_user_id?: string;
+  recipient_role?: UserRole;
+  order_id?: number;
+  title: string;
+  message: string;
+  notification_type?: string;
+  is_read: boolean;
+  created_at: string;
+}
+
+// ─── 13. restaurant_settings ───
+export interface RestaurantSettingsDb {
+  id: number;
+  restaurant_name: string;
+  logo_url?: string;
+  address?: string;
+  phone?: string;
+  currency: string;
+  tax_rate: number;
+  service_charge_rate: number;
+  opening_time?: string;
+  closing_time?: string;
+  updated_at?: string;
+}
+
+// ─── 14. payment_proofs ───
+export interface PaymentProofDb {
+  id: number;
+  payment_id: number;
+  file_url: string;
+  file_name?: string;
+  uploaded_at: string;
+}
+
+// ─── 15. audit_logs ───
+export interface AuditLogDb {
+  id: number;
+  user_id?: string;
+  action: string;
+  table_name: string;
+  record_id: string;
+  old_values?: Record<string, unknown> | null;
+  new_values?: Record<string, unknown> | null;
+  created_at: string;
+}

@@ -17,7 +17,8 @@ export type OrderStatus =
   | "preparing"
   | "ready"
   | "served"
-  | "completed";
+  | "completed"
+  | "cancelled";
 
 export const ORDER_STATUS_FLOW: OrderStatus[] = [
   "submitted",
@@ -69,12 +70,17 @@ export interface OrderItem {
   name: string;
   price: number;
   qty: number;
+  specialInstructions?: string;
 }
 
 // ─── Order ───
 export interface Order {
   id: string;
-  table: number;
+  dbId?: number;
+  table: number; // legacy table numeric value for backwards compatibility
+  tableId?: number | null; // actual database primary key restaurant_tables.id
+  tableNumber?: string; // human-readable table identifier (e.g. "1", "Terrace-2")
+  orderType?: "dine_in" | "takeaway";
   waiterId: string;
   waiterName: string;
   items: OrderItem[];
@@ -87,6 +93,7 @@ export interface Order {
     status: BillStatus;
     requestedAt?: number;
     decidedAt?: number;
+    note?: string;
   };
   payment: {
     method?: PaymentMethod;
