@@ -1,70 +1,96 @@
 # Sunny Burger — Restaurant Management System
 
-A modern restaurant management application built with React, Vite, TypeScript, Tailwind CSS, and shadcn/ui components. Sunny Burger coordinates live order data across waiters, chefs, cashiers, and administrators in real time.
+A modern restaurant management application built with React, Vite, TypeScript, Tailwind CSS, and shadcn/ui components. Sunny Burger coordinates live order data across waiters, chefs, cashiers, and administrators in real time, backed by Supabase PostgreSQL with strict Row Level Security (RLS).
 
 ## 🚀 Features
 
-- 🍔 **Waiter Interface**: Table-based ordering, menu browsing by category, real-time item quantity selection, and order status tracking.
+- 🍔 **Waiter Interface**: Dine-in and Takeaway ordering, dining table occupancy management, active waiter attribution for shared tablet sessions, category browsing, and real-time status tracking.
 - 👨‍🍳 **Kitchen Display (Chef)**: Live incoming tickets with interactive order status progression (Received → Accepted → Preparing → Ready → Served).
 - 💳 **Cashier & Billing**: Order billing calculations, Telebirr and CBE Birr transaction verification, cash receipt processing, and payment status updates.
 - 📊 **Admin Dashboard**: Revenue statistics, order volume charts, live staff overview, menu item management, and detailed reporting.
-- ⚡ **Real-time State**: Responsive in-memory and local storage synchronisation with simulated multi-role interactions.
+- ⚡ **Real-time State & Atomic Database RPCs**: Concurrency-safe order placement with single price snapshots and database-level audit logging.
 
 ## 🛠️ Getting Started
 
-1. **Install dependencies**
+### 1. Prerequisites
 
-   ```bash
-   npm install
-   ```
+- **Node.js**: v18 or later (Node 20+ recommended)
+- **Package Manager**: `npm` (or `bun`)
 
-2. **Start development server**
+### 2. Environment Configuration
 
-   ```bash
-   npm run dev
-   ```
+Copy the example environment template and configure your Supabase project credentials:
 
-3. **Type check**
+```bash
+cp .env.example .env
+```
 
-   ```bash
-   npm run typecheck
-   ```
+Edit `.env` with your project URL and anonymous public API key:
 
-4. **Lint source code**
+```env
+VITE_SUPABASE_URL="https://your-project.supabase.co"
+VITE_SUPABASE_ANON_KEY="your-anon-public-key-here"
+```
 
-   ```bash
-   npm run lint
-   ```
+### 3. Install Dependencies
 
-5. **Build for production**
+```bash
+npm install
+```
 
-   ```bash
-   npm run build
-   ```
+### 4. Start Development Server
 
-6. **Preview production build**
+```bash
+npm run dev
+```
 
-   ```bash
-   npm run preview
-   ```
+Visit `http://localhost:5173` in your browser.
+
+### 5. Running Tests
+
+```bash
+# Run core test suites
+npm test
+
+# Run auth & RLS security tests
+npm run test:auth
+
+# Run waiter workflow tests
+npm run test:waiter
+```
+
+### 6. Build for Production
+
+```bash
+# Type check and build bundle
+npm run build
+
+# Preview production build locally
+npm run preview
+```
 
 ## 📁 Project Structure
 
 ```
 ├── public/              # Static assets and menu imagery
+├── scripts/             # Administrative and DB utility scripts
 ├── src/
 │   ├── assets/          # Icons and branding
 │   ├── components/      # Shared components and shell layouts
 │   │   └── ui/          # shadcn/ui components
-│   ├── data/            # Seed data and menu definitions
-│   ├── hooks/           # Custom hooks (e.g., useMobile)
+│   ├── data/            # Seed data and demo staff profiles
+│   ├── hooks/           # Custom React hooks
 │   ├── lib/             # Utility functions
 │   ├── pages/           # Role-based views (Waiter, Chef, Cashier, Admin)
+│   ├── services/        # Supabase service layer and database RPCs
 │   ├── store/           # Application state and authentication store
-│   ├── types.ts         # TypeScript data contracts and role interfaces
+│   ├── types/           # Database and application TypeScript interfaces
 │   ├── App.tsx          # Role-based router and root component
 │   ├── index.css        # Global Tailwind CSS definitions
 │   └── main.tsx         # Application entry point
+├── supabase/
+│   └── migrations/      # PostgreSQL migrations and RLS policies
+├── tests/               # Automated test suites
 ├── package.json
 ├── tsconfig.json
 └── vite.config.ts
@@ -85,3 +111,4 @@ A modern restaurant management application built with React, Vite, TypeScript, T
 - **UI Components**: shadcn/ui + Radix UI primitives
 - **Icons**: Phosphor Icons & Lucide React
 - **Animations**: Framer Motion
+- **Database**: Supabase (PostgreSQL with RLS & PL/pgSQL RPCs)

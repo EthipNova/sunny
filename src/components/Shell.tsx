@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { useNavigate } from "react-router-dom";
 import { useStore } from "../store/store";
 import { BRAND_GOLD } from "../types";
 import { SignOut, List, X } from "@phosphor-icons/react";
@@ -28,8 +29,14 @@ interface ShellProps {
 
 export default function Shell({ nav, children }: ShellProps) {
   const { session, logout } = useStore();
+  const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
   const reduce = useReducedMotion();
+
+  const handleSignOut = () => {
+    logout();
+    navigate("/login", { replace: true });
+  };
 
   const roleLabel = session ? session.role.charAt(0).toUpperCase() + session.role.slice(1) : "";
 
@@ -60,8 +67,8 @@ export default function Shell({ nav, children }: ShellProps) {
           ))}
         </nav>
         <button
-          onClick={logout}
-          className="flex items-center gap-2 px-3 py-2.5 rounded-lg text-sm text-zinc-400 hover:text-white hover:bg-zinc-800 transition mt-4"
+          onClick={handleSignOut}
+          className="flex items-center gap-2 px-3 py-2.5 rounded-lg text-sm text-zinc-400 hover:text-white hover:bg-zinc-800 transition mt-4 cursor-pointer"
         >
           <SignOut className="w-4 h-4" /> Sign Out
         </button>
@@ -119,8 +126,8 @@ export default function Shell({ nav, children }: ShellProps) {
                 ))}
               </nav>
               <button
-                onClick={logout}
-                className="flex items-center gap-2 px-3 py-2.5 rounded-lg text-sm text-zinc-400 hover:text-white transition mt-4"
+                onClick={handleSignOut}
+                className="flex items-center gap-2 px-3 py-2.5 rounded-lg text-sm text-zinc-400 hover:text-white transition mt-4 cursor-pointer"
               >
                 <SignOut className="w-4 h-4" /> Sign Out
               </button>

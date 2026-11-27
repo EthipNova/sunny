@@ -4,6 +4,7 @@ import type { Staff, Role } from "../types";
 import { SectionTitle, Modal } from "../components/ui-bits";
 import { Plus, Pencil, ShieldCheck, User } from "@phosphor-icons/react";
 import { toast } from "sonner";
+import { hashPassword } from "../lib/auth";
 
 const ROLES: Role[] = ["waiter", "chef", "cashier", "admin"];
 
@@ -28,28 +29,41 @@ export default function AdminStaff() {
 
   const startEdit = (s: Staff) => {
     setEditing(s);
-    setForm({ name: s.name, role: s.role, username: s.username, password: s.password, phone: s.phone });
+    setForm({ name: s.name, role: s.role, username: s.username, password: "", phone: s.phone });
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
     if (!form.name.trim()) { toast.error("Name is required"); return; }
     if (!form.username.trim()) { toast.error("Username is required"); return; }
 
     if (editing) {
+      let pwd = editing.password;
+      if (form.password && form.password.trim()) {
+        pwd = await hashPassword(form.password.trim());
+      }
       dispatch({
         type: "UPDATE_STAFF",
-        staff: { ...editing, name: form.name, role: form.role, username: form.username, password: form.password || editing.password, phone: form.phone },
+        staff: {
+          ...editing,
+          name: form.name.trim(),
+          role: form.role,
+          username: form.username.trim(),
+          password: pwd,
+          phone: form.phone.trim(),
+        },
       });
       toast.success("Staff updated");
     } else {
+      const rawPassword = form.password && form.password.trim() ? form.password.trim() : "sunny123";
+      const hashedPassword = await hashPassword(rawPassword);
       const newStaff: Staff = {
         id: `s${Date.now()}`,
-        name: form.name,
+        name: form.name.trim(),
         role: form.role,
-        username: form.username,
-        password: form.password || "sunny123",
+        username: form.username.trim(),
+        password: hashedPassword,
         active: true,
-        phone: form.phone,
+        phone: form.phone.trim(),
       };
       dispatch({ type: "ADD_STAFF", staff: newStaff });
       toast.success("Staff member added");
@@ -135,7 +149,7 @@ export default function AdminStaff() {
             </div>
             <div>
               <label htmlFor="staff-pass" className="text-[13px] font-medium text-zinc-600">Password</label>
-              <input id="staff-pass" type="text" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} className="w-full mt-1 px-3 py-2 rounded-lg border border-zinc-300 focus:ring-2 focus:ring-amber-400 outline-none text-sm" placeholder={editing ? "unchanged" : "sunny123"} />
+              <input id="staff-pass" type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} className="w-full mt-1 px-3 py-2 rounded-lg border border-zinc-300 focus:ring-2 focus:ring-amber-400 outline-none text-sm" placeholder={editing ? "Leave blank to keep current" : "sunny123"} />
             </div>
           </div>
           <div className="flex gap-2 pt-2">

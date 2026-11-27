@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
+import { useNavigate } from "react-router-dom";
 import { useStore } from "../store/store";
 import { BRAND_GOLD } from "../types";
 import { User, Lock, ArrowRight } from "@phosphor-icons/react";
@@ -24,21 +25,44 @@ function Logo() {
 }
 
 export default function Login() {
-  const { login } = useStore();
+  const { login, session } = useStore();
+  const navigate = useNavigate();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
   const reduce = useReducedMotion();
 
-  const handleSubmit = (e: React.FormEvent) => {
+  // If already authenticated, redirect to appropriate role dashboard
+  useEffect(() => {
+    if (session) {
+      navigate(`/${session.role}`, { replace: true });
+    }
+  }, [session, navigate]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const err = login(username, password);
-    setError(err);
+    if (!username.trim() || !password) {
+      setError("Please enter both username and password.");
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    const err = await login(username.trim(), password);
+    setLoading(false);
+    if (err) {
+      setError(err);
+    }
   };
 
-  const quickLogin = (user: string) => {
-    const err = login(user, "sunny123");
-    if (err) setError(err);
+  const quickLogin = async (user: string) => {
+    setLoading(true);
+    setError(null);
+    const err = await login(user, "sunny123");
+    setLoading(false);
+    if (err) {
+      setError(err);
+    }
   };
 
   return (
@@ -90,6 +114,7 @@ export default function Login() {
                   onChange={(e) => setUsername(e.target.value)}
                   className="w-full pl-10 pr-4 py-3 rounded-lg border border-zinc-300 focus:ring-2 focus:ring-amber-400 focus:border-amber-400 outline-none text-zinc-900"
                   placeholder="e.g. waiter1"
+                  autoComplete="username"
                 />
               </div>
             </div>
@@ -104,6 +129,7 @@ export default function Login() {
                   onChange={(e) => setPassword(e.target.value)}
                   className="w-full pl-10 pr-4 py-3 rounded-lg border border-zinc-300 focus:ring-2 focus:ring-amber-400 focus:border-amber-400 outline-none text-zinc-900"
                   placeholder="sunny123"
+                  autoComplete="current-password"
                 />
               </div>
             </div>
@@ -114,10 +140,15 @@ export default function Login() {
 
             <button
               type="submit"
-              className="w-full py-3 rounded-lg font-bold text-zinc-900 flex items-center justify-center gap-2 transition hover:opacity-90"
+              disabled={loading}
+              className="w-full py-3 rounded-lg font-bold text-zinc-900 flex items-center justify-center gap-2 transition hover:opacity-90 disabled:opacity-60 cursor-pointer"
               style={{ backgroundColor: BRAND_GOLD }}
             >
-              Sign In <ArrowRight className="w-4 h-4" />
+              {loading ? "Signing In..." : (
+                <>
+                  Sign In <ArrowRight className="w-4 h-4" />
+                </>
+              )}
             </button>
           </form>
 
@@ -133,8 +164,10 @@ export default function Login() {
               ].map((r) => (
                 <button
                   key={r.user}
+                  type="button"
+                  disabled={loading}
                   onClick={() => quickLogin(r.user)}
-                  className="py-2.5 px-3 rounded-lg border border-zinc-200 bg-white text-sm font-medium text-zinc-700 hover:border-amber-400 hover:bg-amber-50 transition"
+                  className="py-2.5 px-3 rounded-lg border border-zinc-200 bg-white text-sm font-medium text-zinc-700 hover:border-amber-400 hover:bg-amber-50 transition disabled:opacity-50 cursor-pointer"
                 >
                   Enter as {r.label}
                 </button>

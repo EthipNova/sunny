@@ -1,0 +1,579 @@
+import { supabase } from "../lib/supabase.ts";
+import type {
+  ProfileDb,
+  MenuCategoryDb,
+  MenuItemDb,
+  RestaurantTableDb,
+  OrderDb,
+  OrderItemDb,
+  OrderStatusHistoryDb,
+  BillRequestDb,
+  BillDb,
+  NotificationDb,
+  RestaurantSettingsDb,
+  OrderType,
+} from "../types/database.ts";
+
+export interface ActiveWaiterSummary {
+  id: string;
+  full_name: string;
+}
+
+export interface CreateOrderParams {
+  waiterId: string;
+  waiterName?: string;
+  orderType: OrderType;
+  tableId?: number | null;
+  tableNumber?: string;
+  notes?: string;
+  items: {
+    menuItemId: number;
+    name?: string;
+    quantity: number;
+    unitPrice?: number;
+    specialInstructions?: string;
+  }[];
+  subtotal?: number;
+  taxAmount?: number;
+  serviceCharge?: number;
+  totalAmount?: number;
+}
+
+export interface ModifyOrderItem {
+  menuItemId: number;
+  name?: string;
+  quantity: number;
+  unitPrice?: number;
+  specialInstructions?: string;
+}
+
+export interface ModifyOrderParams {
+  orderId: number;
+  orderNumber?: string;
+  waiterId?: string;
+  items: ModifyOrderItem[];
+  subtotal?: number;
+  taxAmount?: number;
+  serviceCharge?: number;
+  totalAmount?: number;
+  notes?: string;
+  isCurrentlyPreparing?: boolean;
+}
+
+export interface ServiceResult<T> {
+  data: T | null;
+  error: Error | null;
+  isRlsBlocked?: boolean;
+}
+
+// Track Supabase communication status
+let hasRlsError = false;
+let lastErrorMessage: string | null = null;
+
+export function getSupabaseStatus() {
+  return {
+    isBlocked: hasRlsError,
+    errorMessage: lastErrorMessage,
+  };
+}
+
+/**
+ * Waiter Service Layer
+ * Directly connected to Supabase PostgreSQL database.
+ * No mock data or silent fallback substitutions.
+ */
+export const waiterService = {
+  /**
+   * Fetch menu categories from menu_categories
+   */
+  async fetchCategories(): Promise<ServiceResult<MenuCategoryDb[]>> {
+    try {
+      const { data, error } = await supabase
+        .from("menu_categories")
+        .select("*")
+        .eq("is_active", true)
+        .order("display_order", { ascending: true });
+
+      if (error) {
+        hasRlsError = error.code === "42501";
+        lastErrorMessage = error.message;
+        console.warn("[waiterService.fetchCategories] Supabase query failed:", error.message);
+        return { data: null, error: new Error(error.message), isRlsBlocked: hasRlsError };
+      }
+
+      hasRlsError = false;
+      return { data: data || [], error: null };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      hasRlsError = true;
+      lastErrorMessage = msg;
+      return { data: null, error: new Error(msg), isRlsBlocked: true };
+    }
+  },
+
+  /**
+   * Fetch available items from menu_items
+   */
+  async fetchMenuItems(categoryId?: number): Promise<ServiceResult<MenuItemDb[]>> {
+    try {
+      let query = supabase
+        .from("menu_items")
+        .select("*, category:menu_categories(*)")
+        .eq("is_available", true);
+
+      if (categoryId) {
+        query = query.eq("category_id", categoryId);
+      }
+
+      const { data, error } = await query;
+
+      if (error) {
+        hasRlsError = error.code === "42501";
+        lastErrorMessage = error.message;
+        console.warn("[waiterService.fetchMenuItems] Supabase query failed:", error.message);
+        return { data: null, error: new Error(error.message), isRlsBlocked: hasRlsError };
+      }
+
+      hasRlsError = false;
+      return { data: data || [], error: null };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      hasRlsError = true;
+      lastErrorMessage = msg;
+      return { data: null, error: new Error(msg), isRlsBlocked: true };
+    }
+  },
+
+  /**
+   * Fetch restaurant settings (currency, tax rate, service charge)
+   */
+  async fetchRestaurantSettings(): Promise<ServiceResult<RestaurantSettingsDb>> {
+    try {
+      const { data, error } = await supabase
+        .from("restaurant_settings")
+        .select("*")
+        .eq("id", 1)
+        .maybeSingle();
+
+      if (error) {
+        hasRlsError = error.code === "42501";
+        lastErrorMessage = error.message;
+        console.warn("[waiterService.fetchRestaurantSettings] Supabase query failed:", error.message);
+        return { data: null, error: new Error(error.message), isRlsBlocked: hasRlsError };
+      }
+
+      return { data, error: null };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { data: null, error: new Error(msg), isRlsBlocked: true };
+    }
+  },
+
+  /**
+   * Fetch active waiters for the shared tablet waiter picker.
+   * Calls secure RPC get_active_waiters() which exposes strictly (id, full_name)
+   * to authorized staff roles, preventing exposure of email or personal profile data.
+   */
+  async fetchActiveWaiters(): Promise<ServiceResult<ActiveWaiterSummary[]>> {
+    try {
+      const { data, error } = await supabase.rpc("get_active_waiters");
+
+      if (error) {
+        hasRlsError = error.code === "42501";
+        lastErrorMessage = error.message;
+        console.warn("[waiterService.fetchActiveWaiters] get_active_waiters RPC failed:", error.message);
+        return { data: null, error: new Error(error.message), isRlsBlocked: hasRlsError };
+      }
+
+      hasRlsError = false;
+      return { data: (data as ActiveWaiterSummary[]) || [], error: null };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      hasRlsError = true;
+      lastErrorMessage = msg;
+      return { data: null, error: new Error(msg), isRlsBlocked: true };
+    }
+  },
+
+  /**
+   * Fetch dining tables from restaurant_tables
+   */
+  async fetchTables(): Promise<ServiceResult<RestaurantTableDb[]>> {
+    try {
+      const { data, error } = await supabase
+        .from("restaurant_tables")
+        .select("*")
+        .eq("is_active", true)
+        .order("id", { ascending: true });
+
+      if (error) {
+        hasRlsError = error.code === "42501";
+        lastErrorMessage = error.message;
+        console.warn("[waiterService.fetchTables] Supabase query failed:", error.message);
+        return { data: null, error: new Error(error.message), isRlsBlocked: hasRlsError };
+      }
+
+      hasRlsError = false;
+      return { data: data || [], error: null };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      hasRlsError = true;
+      lastErrorMessage = msg;
+      return { data: null, error: new Error(msg), isRlsBlocked: true };
+    }
+  },
+
+  /**
+   * Fetch orders assigned to the logged-in waiter
+   */
+  async fetchWaiterOrders(waiterId: string): Promise<ServiceResult<OrderDb[]>> {
+    try {
+      const { data, error } = await supabase
+        .from("orders")
+        .select("*, table:restaurant_tables(*), order_items(*), bill_requests(*), bills(*, bill_items(*))")
+        .eq("waiter_id", waiterId)
+        .order("created_at", { ascending: false });
+
+      if (error) {
+        hasRlsError = error.code === "42501";
+        lastErrorMessage = error.message;
+        console.warn("[waiterService.fetchWaiterOrders] Supabase query failed:", error.message);
+        return { data: null, error: new Error(error.message), isRlsBlocked: hasRlsError };
+      }
+
+      hasRlsError = false;
+      return { data: data || [], error: null };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      hasRlsError = true;
+      lastErrorMessage = msg;
+      return { data: null, error: new Error(msg), isRlsBlocked: true };
+    }
+  },
+
+  /**
+   * Submit a new customer order with line items atomically.
+   * Invokes PostgreSQL RPC create_waiter_order to ensure atomic execution:
+   * - Attribute order to selected active waiter (shared tablet)
+   * - Table locking & occupancy check (if table selected)
+   * - Trusted price lookup from menu_items
+   * - Master order insertion
+   * - Line items insertion
+   * - Status history logging
+   * - Kitchen & Cashier notification creation
+   */
+  async submitOrder(params: CreateOrderParams): Promise<ServiceResult<OrderDb>> {
+    if (!params.items || params.items.length === 0) {
+      return { data: null, error: new Error("Order must contain at least one item.") };
+    }
+
+    if (!params.waiterId || params.waiterId.trim() === "") {
+      return { data: null, error: new Error("Please select a waiter to record the order.") };
+    }
+
+    // Enforce database constraint ck_dine_in_requires_table at service boundary
+    if (params.orderType === "dine_in" && (!params.tableId || typeof params.tableId !== "number")) {
+      return { data: null, error: new Error("A valid dining table must be selected for dine-in orders.") };
+    }
+
+    try {
+      const rpcItems = params.items.map((i) => ({
+        menu_item_id: i.menuItemId,
+        quantity: i.quantity,
+        special_instructions: i.specialInstructions || null,
+      }));
+
+      const { data, error } = await supabase.rpc("create_waiter_order", {
+        p_order_type: params.orderType,
+        p_table_id: params.orderType === "dine_in" ? params.tableId : null,
+        p_items: rpcItems,
+        p_notes: params.notes || "",
+        p_waiter_id: params.waiterId || null,
+      });
+
+      if (error) {
+        hasRlsError = error.code === "42501";
+        lastErrorMessage = error.message;
+        console.warn("[waiterService.submitOrder] create_waiter_order RPC error:", error.message);
+        return { data: null, error: new Error(error.message), isRlsBlocked: hasRlsError };
+      }
+
+      hasRlsError = false;
+      return { data: data as OrderDb, error: null };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      hasRlsError = true;
+      lastErrorMessage = msg;
+      return { data: null, error: new Error(msg), isRlsBlocked: true };
+    }
+  },
+
+  /**
+   * Modify existing order items and recalculate totals atomically.
+   * Invokes PostgreSQL RPC modify_waiter_order:
+   * - Order eligibility check (cannot modify completed/paid orders)
+   * - Authoritative price recalculation from menu_items
+   * - Atomic line items replacement
+   * - Status history audit trail
+   * - Kitchen & Cashier notification
+   */
+  async modifyOrder(params: ModifyOrderParams): Promise<ServiceResult<OrderDb>> {
+    if (!params.items || params.items.length === 0) {
+      return { data: null, error: new Error("Order must contain at least one item.") };
+    }
+
+    try {
+      const rpcItems = params.items.map((i) => ({
+        menu_item_id: i.menuItemId,
+        quantity: i.quantity,
+        special_instructions: i.specialInstructions || null,
+      }));
+
+      const { data, error } = await supabase.rpc("modify_waiter_order", {
+        p_order_id: params.orderId,
+        p_items: rpcItems,
+        p_notes: params.notes || "",
+      });
+
+      if (error) {
+        hasRlsError = error.code === "42501";
+        lastErrorMessage = error.message;
+        console.warn("[waiterService.modifyOrder] modify_waiter_order RPC error:", error.message);
+        return { data: null, error: new Error(error.message), isRlsBlocked: hasRlsError };
+      }
+
+      hasRlsError = false;
+      return { data: data as OrderDb, error: null };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { data: null, error: new Error(msg), isRlsBlocked: true };
+    }
+  },
+
+  /**
+   * Release a dining table (sets status back to available)
+   * Invokes release_dining_table RPC with audit logging
+   */
+  async releaseTable(tableId: number, waiterId?: string, notes?: string): Promise<ServiceResult<RestaurantTableDb>> {
+    try {
+      const { data, error } = await supabase.rpc("release_dining_table", {
+        p_table_id: tableId,
+        p_notes: notes || "",
+      });
+
+      if (error) {
+        return { data: null, error: new Error(error.message), isRlsBlocked: error.code === "42501" };
+      }
+
+      return { data: data as RestaurantTableDb, error: null };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { data: null, error: new Error(msg) };
+    }
+  },
+
+  /**
+   * Mark an order as served (from ready status)
+   * Primary path invokes atomic RPC serve_waiter_order ensuring status progression
+   * and order_status_history audit trail occur in a single database transaction.
+   */
+  async markOrderServed(orderId: number, waiterId: string): Promise<ServiceResult<OrderDb>> {
+    try {
+      // Invoke atomic RPC serve_waiter_order (updates order to served, writes audit history, emits notification in single transaction)
+      const { data: rpcData, error: rpcError } = await supabase.rpc("serve_waiter_order", {
+        p_order_id: orderId,
+      });
+
+      if (rpcError) {
+        return { data: null, error: new Error(rpcError.message), isRlsBlocked: rpcError.code === "42501" };
+      }
+
+      return { data: rpcData as OrderDb, error: null };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { data: null, error: new Error(msg) };
+    }
+  },
+
+  /**
+   * Cancel an order with required reason (only if eligible)
+   */
+  async cancelOrder(
+    orderId: number,
+    waiterId: string,
+    reason: string,
+    tableId?: number | null
+  ): Promise<ServiceResult<OrderDb>> {
+    if (!reason || reason.trim() === "") {
+      return { data: null, error: new Error("Cancellation requires a valid reason.") };
+    }
+
+    try {
+      // Invoke trusted atomic RPC function (cancels order, logs audit history, locks table and releases table only if no other active order, creates verified notifications)
+      const { data: rpcData, error: rpcError } = await supabase.rpc("cancel_waiter_order", {
+        p_order_id: orderId,
+        p_reason: reason.trim(),
+      });
+
+      if (rpcError) {
+        return { data: null, error: new Error(rpcError.message), isRlsBlocked: rpcError.code === "42501" };
+      }
+
+      return { data: rpcData as OrderDb, error: null };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { data: null, error: new Error(msg) };
+    }
+  },
+
+  /**
+   * Request a bill for an order (with duplicate pending check)
+   */
+  async requestBill(orderId: number, waiterId: string, note?: string): Promise<ServiceResult<BillRequestDb>> {
+    try {
+      // Invoke trusted atomic RPC function (checks duplicate pending request, records bill request, emits verified cashier notification)
+      const { data: rpcData, error: rpcError } = await supabase.rpc("request_order_bill", {
+        p_order_id: orderId,
+        p_note: note || "Bill requested by customer",
+      });
+
+      if (rpcError) {
+        const isRls = rpcError.code === "42501";
+        hasRlsError = isRls;
+        lastErrorMessage = rpcError.message;
+        return { data: null, error: new Error(rpcError.message), isRlsBlocked: isRls };
+      }
+
+      hasRlsError = false;
+      return { data: rpcData as BillRequestDb, error: null };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      hasRlsError = true;
+      lastErrorMessage = msg;
+      return { data: null, error: new Error(msg), isRlsBlocked: true };
+    }
+  },
+
+  /**
+   * Fetch approved bill details for an order
+   */
+  async fetchBillDetails(orderId: number): Promise<ServiceResult<BillDb>> {
+    try {
+      const { data, error } = await supabase
+        .from("bills")
+        .select("*, bill_items(*)")
+        .eq("order_id", orderId)
+        .maybeSingle();
+
+      if (error) {
+        return { data: null, error: new Error(error.message), isRlsBlocked: error.code === "42501" };
+      }
+
+      return { data, error: null };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { data: null, error: new Error(msg) };
+    }
+  },
+
+  /**
+   * Fetch notifications for waiter
+   */
+  async fetchNotifications(waiterId: string): Promise<ServiceResult<NotificationDb[]>> {
+    try {
+      const { data, error } = await supabase
+        .from("notifications")
+        .select("*")
+        .or(`recipient_user_id.eq.${waiterId},recipient_role.eq.waiter`)
+        .order("created_at", { ascending: false })
+        .limit(20);
+
+      if (error) {
+        return { data: [], error: new Error(error.message), isRlsBlocked: error.code === "42501" };
+      }
+
+      return { data: data || [], error: null };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { data: [], error: new Error(msg) };
+    }
+  },
+
+  /**
+   * Mark a notification as read
+   */
+  async markNotificationRead(id: number): Promise<void> {
+    try {
+      await supabase.from("notifications").update({ is_read: true }).eq("id", id);
+    } catch (err) {
+      console.warn("Error marking notification read:", err);
+    }
+  },
+
+  /**
+   * Fetch order status history for an order
+   */
+  async fetchOrderHistory(orderId: number): Promise<ServiceResult<OrderStatusHistoryDb[]>> {
+    try {
+      const { data, error } = await supabase
+        .from("order_status_history")
+        .select("*")
+        .eq("order_id", orderId)
+        .order("changed_at", { ascending: true });
+
+      if (error) {
+        return { data: null, error: new Error(error.message), isRlsBlocked: error.code === "42501" };
+      }
+
+      return { data: data || [], error: null };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { data: null, error: new Error(msg) };
+    }
+  },
+
+  /**
+   * Realtime subscription for orders, bill requests, and notifications
+   */
+  subscribeToWaiterUpdates(
+    waiterId: string,
+    onOrderUpdate: () => void,
+    onNotification: (notif: NotificationDb) => void
+  ) {
+    const channel = supabase
+      .channel(`waiter-channel-${waiterId}`)
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "orders" },
+        () => onOrderUpdate()
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "bill_requests" },
+        () => onOrderUpdate()
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "restaurant_tables" },
+        () => onOrderUpdate()
+      )
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "notifications" },
+        (payload) => {
+          const newNotif = payload.new as NotificationDb;
+          if (
+            newNotif.recipient_role === "waiter" ||
+            newNotif.recipient_user_id === waiterId
+          ) {
+            onNotification(newNotif);
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  },
+};
