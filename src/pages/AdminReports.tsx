@@ -7,7 +7,7 @@ import { Coins, Receipt, Flame } from "@phosphor-icons/react";
 export default function AdminReports() {
   const { state } = useStore();
 
-  const completed = state.orders.filter((o) => o.status === "completed");
+  const completed = state.orders.filter((o) => o.payment.status === "paid");
   const totalRevenue = completed.reduce((s, o) => s + o.total, 0);
   const avgOrder = completed.length > 0 ? totalRevenue / completed.length : 0;
 
@@ -61,7 +61,7 @@ export default function AdminReports() {
     return { cash, telebirr, cbe };
   }, [completed]);
 
-  const statuses: OrderStatus[] = ["submitted", "received", "accepted", "preparing", "ready", "served", "completed"];
+  const statuses: OrderStatus[] = ["placed", "accepted", "preparing", "ready", "served", "cancelled"];
 
   return (
     <div>

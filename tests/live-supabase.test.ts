@@ -209,6 +209,7 @@ async function runLiveTests() {
   }
 
   // 6. Create a dine-in order via atomic RPC create_waiter_order
+  // Note: p_waiter_name requires a matching active entry in public.waiter_names (e.g. 'Henok Lema')
   console.log("--- 6. Create Dine-in Order via RPC ---");
   const targetTable = testTableId || 1;
   const { data: rpcOrderData, error: rpcOrderError } = await supabase.rpc("create_waiter_order", {
@@ -219,6 +220,7 @@ async function runLiveTests() {
       { menu_item_id: 7, quantity: 1, special_instructions: "Crispy" },
     ],
     p_notes: "Live integration test dine-in order",
+    p_waiter_name: "Henok Lema",
   });
 
   if (rpcOrderError) {
@@ -355,6 +357,7 @@ async function runLiveTests() {
     p_table_id: null,
     p_items: [{ menu_item_id: 1, quantity: 1 }],
     p_notes: "Live test takeaway",
+    p_waiter_name: "Henok Lema",
   });
 
   if (takeawayError) {

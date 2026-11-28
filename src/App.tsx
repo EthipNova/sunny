@@ -5,6 +5,7 @@ import Login from "./components/Login";
 import Shell from "./components/Shell";
 import Waiter from "./pages/Waiter";
 import WaiterForm from "./pages/WaiterForm";
+import WaiterHistory from "./pages/WaiterHistory";
 import Chef from "./pages/Chef";
 import Cashier from "./pages/Cashier";
 import CashierPayment from "./pages/CashierPayment";
@@ -41,18 +42,21 @@ function RootRedirect() {
 }
 
 function WaiterPage() {
-  const [view, setView] = useState<"dashboard" | "newOrder">("dashboard");
+  const [view, setView] = useState<"dashboard" | "newOrder" | "history">("dashboard");
   const nav = [
     { label: "Dashboard", active: view === "dashboard", onClick: () => setView("dashboard") },
     { label: "New Order", active: view === "newOrder", onClick: () => setView("newOrder") },
+    { label: "Order History", active: view === "history", onClick: () => setView("history") },
   ];
 
   return (
     <Shell nav={nav}>
       {view === "dashboard" ? (
-        <Waiter onNewOrder={() => setView("newOrder")} />
-      ) : (
+        <Waiter onNewOrder={() => setView("newOrder")} onOpenHistory={() => setView("history")} />
+      ) : view === "newOrder" ? (
         <WaiterForm onBack={() => setView("dashboard")} />
+      ) : (
+        <WaiterHistory />
       )}
     </Shell>
   );

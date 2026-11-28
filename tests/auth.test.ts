@@ -833,6 +833,101 @@ async function runTests() {
   assert(!("email" in waiterResult[0]), "Unit Check: Email is strictly omitted from returned rows");
   assert(!("phone" in (waiterResult[0] as any)), "Unit Check: Phone is strictly omitted");
 
+  // Scenario 19: Removal of Dining Table Requirement & Order Type Cast Fix Migration
+  console.log("\n--- Scenario 19: Remove Dining Table Requirement & Order Type Fix (Additive Migration) ---");
+  const removeTableMigrationPath = "supabase/migrations/20261128_remove_dining_table_requirement.sql";
+  assert(fs.existsSync(removeTableMigrationPath), "Additive migration 20261128_remove_dining_table_requirement.sql exists");
+  const removeTableSql = fs.readFileSync(removeTableMigrationPath, "utf-8");
+
+  assert(
+    removeTableSql.includes("ALTER TABLE public.orders DROP CONSTRAINT IF EXISTS ck_dine_in_requires_table;"),
+    "Migration explicitly drops ck_dine_in_requires_table check constraint from public.orders"
+  );
+  assert(
+    !removeTableSql.includes("::public.order_type"),
+    "Migration completely removes invalid ::public.order_type cast (fixing type does not exist error)"
+  );
+  assert(
+    removeTableSql.includes("p_table_id := NULL;") &&
+    removeTableSql.includes("table_id,\n    waiter_id,\n    order_type,") &&
+    removeTableSql.includes("v_order_number,\n    NULL,\n    v_waiter_id,"),
+    "create_waiter_order unconditionally normalizes and stores table_id as NULL"
+  );
+  assert(
+    removeTableSql.includes("CREATE OR REPLACE FUNCTION public.create_waiter_order(") &&
+    removeTableSql.includes("p_order_type text,") &&
+    removeTableSql.includes("p_table_id bigint,") &&
+    removeTableSql.includes("p_items jsonb,") &&
+    removeTableSql.includes("p_notes text DEFAULT '',") &&
+    removeTableSql.includes("p_waiter_id uuid DEFAULT NULL"),
+    "Migration preserves exact 5-parameter signature: (p_order_type text, p_table_id bigint, p_items jsonb, p_notes text, p_waiter_id uuid)"
+  );
+  assert(
+    removeTableSql.includes("p_order_type,\n    'placed',\n    'unpaid',") &&
+    removeTableSql.includes("v_new_order_id,\n    NULL,\n    'placed',"),
+    "create_waiter_order inserts initial order_status as 'placed' in orders and order_status_history, satisfying orders_order_status_check"
+  );
+  assert(
+    removeTableSql.includes("SET search_path = pg_catalog, public"),
+    "create_waiter_order enforces secure search_path (pg_catalog, public)"
+  );
+  assert(
+    !removeTableSql.includes("temp_waiter_order_lines") &&
+    !removeTableSql.includes("CREATE TEMPORARY TABLE"),
+    "create_waiter_order eliminates caller-controlled temporary tables entirely"
+  );
+  assert(
+    removeTableSql.includes("v_snapshotted_items") &&
+    removeTableSql.includes("jsonb_to_recordset(v_snapshotted_items)") &&
+    removeTableSql.includes("FOR SHARE") &&
+    removeTableSql.includes("ORDER BY mi.id"),
+    "create_waiter_order uses in-memory JSONB snapshotting under a deterministic FOR SHARE row lock on menu_items"
+  );
+  assert(
+    removeTableSql.includes("is_available") &&
+    !removeTableSql.includes("v_menu_item.is_active"),
+    "create_waiter_order uses authoritative menu_items.is_available availability column"
+  );
+  assert(
+    removeTableSql.includes("tax_rate, service_charge_rate") &&
+    !removeTableSql.includes("tax_percentage") &&
+    removeTableSql.includes("Restaurant settings record (id = 1) is missing."),
+    "create_waiter_order uses authoritative restaurant_settings tax_rate and service_charge_rate (fractions) and raises exception if missing"
+  );
+  assert(
+    removeTableSql.includes("LOOP") &&
+    removeTableSql.includes("nextval('public.order_number_seq')") &&
+    removeTableSql.includes("EXIT WHEN NOT EXISTS (SELECT 1 FROM public.orders WHERE order_number = v_order_number);"),
+    "create_waiter_order restores order number collision-checking loop using sequence with SB- prefix"
+  );
+  assert(
+    removeTableSql.includes("previous_status,") &&
+    removeTableSql.includes("new_status,") &&
+    removeTableSql.includes("changed_at") &&
+    !removeTableSql.includes("from_status"),
+    "create_waiter_order uses actual columns of order_status_history (previous_status, new_status, changed_at)"
+  );
+  assert(
+    removeTableSql.includes("INSERT INTO public.notifications (") &&
+    removeTableSql.includes("'chef',") &&
+    removeTableSql.includes("'cashier',") &&
+    removeTableSql.includes("'admin',") &&
+    removeTableSql.includes("'new_order',") &&
+    removeTableSql.includes("'order_registered',"),
+    "create_waiter_order preserves valid notifications for chef, cashier, and admin"
+  );
+  assert(
+    removeTableSql.includes("REVOKE ALL ON FUNCTION public.create_waiter_order(text, bigint, jsonb, text, uuid) FROM PUBLIC;") &&
+    removeTableSql.includes("REVOKE ALL ON FUNCTION public.create_waiter_order(text, bigint, jsonb, text, uuid) FROM anon;") &&
+    removeTableSql.includes("GRANT EXECUTE ON FUNCTION public.create_waiter_order(text, bigint, jsonb, text, uuid) TO authenticated;"),
+    "create_waiter_order revokes from PUBLIC/anon and grants EXECUTE to authenticated"
+  );
+  assert(
+    !removeTableSql.includes("UPDATE public.orders SET table_id") &&
+    !removeTableSql.includes("DELETE FROM public.orders"),
+    "Migration does not alter or erase existing orders or their existing table_id values"
+  );
+
   // Summary
   console.log("\n==============================================================");
   console.log(`Test Execution Finished: ${passed} Passed, ${failed} Failed`);
@@ -841,6 +936,7 @@ async function runTests() {
   if (failed > 0) {
     process.exit(1);
   }
+  process.exit(0);
 }
 
 runTests().catch((e) => {

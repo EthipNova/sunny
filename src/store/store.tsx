@@ -40,14 +40,15 @@ function reducer(state: AppState, action: Action): AppState {
     case "ADD_ORDER": {
       const id = `SB-${1000 + action.nextNum}`;
       const now = Date.now();
+      const initialStatus = action.order.status || "placed";
       const order: Order = {
         ...action.order,
         id,
         orderType: action.order.orderType || (action.order.table > 0 ? "dine_in" : "takeaway"),
         total: computeTotal(action.order.items),
-        status: "submitted",
+        status: initialStatus,
         createdAt: now,
-        statusTimes: { submitted: now },
+        statusTimes: { [initialStatus]: now },
         bill: { status: "none" },
         payment: { status: "pending" },
       };
@@ -96,11 +97,7 @@ function reducer(state: AppState, action: Action): AppState {
         orders: state.orders.map((o) => {
           if (o.id !== action.orderId) return o;
           const newTimes = { ...o.statusTimes, [action.status]: now };
-          const payment = o.payment;
-          const bill = o.bill;
-          // Invariant: completed only when payment is paid
-          if (action.status === "completed") return o; // handled by payment
-          return { ...o, status: action.status, statusTimes: newTimes, payment, bill };
+          return { ...o, status: action.status, statusTimes: newTimes };
         }),
         version: v,
       };
@@ -110,8 +107,8 @@ function reducer(state: AppState, action: Action): AppState {
       return {
         ...state,
         orders: state.orders.map((o) => {
-          if (o.id !== action.orderId || o.status !== "submitted") return o;
-          return { ...o, status: "received" as OrderStatus, statusTimes: { ...o.statusTimes, received: Date.now() } };
+          if (o.id !== action.orderId || o.status !== "placed") return o;
+          return { ...o, status: "accepted" as OrderStatus, statusTimes: { ...o.statusTimes, accepted: Date.now() } };
         }),
         version: v,
       };
@@ -150,8 +147,6 @@ function reducer(state: AppState, action: Action): AppState {
             if (received >= o.total) {
               return {
                 ...o,
-                status: "completed" as OrderStatus,
-                statusTimes: { ...o.statusTimes, completed: now },
                 payment: { method: "cash", status: "paid", received, change: received - o.total, paidAt: now },
               };
             }
@@ -180,8 +175,6 @@ function reducer(state: AppState, action: Action): AppState {
           if (action.approve) {
             return {
               ...o,
-              status: "completed" as OrderStatus,
-              statusTimes: { ...o.statusTimes, completed: now },
               payment: { ...o.payment, status: "paid", paidAt: now },
             };
           }

@@ -94,13 +94,17 @@ export default function Cashier({ onPay }: CashierProps) {
     };
   }, [loadQueue]);
 
-  // ─── Metrics Calculations (Strictly from real fetched Supabase data) ───
+  // ─── Metrics Calculations (Strictly from Real fetched Supabase data) ───
   const allOrders = orders;
-  const pendingOrders = allOrders.filter((o) => o.status !== "completed");
+  const pendingOrders = allOrders.filter(
+    (o) => o.payment.status !== "paid" && o.status !== "cancelled"
+  );
   const pendingBillRequests = billRequests.filter((b) => b.status === "pending" || b.status === "requested");
   const unpaidServed = allOrders.filter((o) => o.status === "served" && o.payment.status === "pending");
-  const inKitchen = allOrders.filter((o) => ["submitted", "received", "accepted", "preparing", "ready"].includes(o.status));
-  const paid = allOrders.filter((o) => o.payment.status === "paid" || o.status === "completed");
+  const inKitchen = allOrders.filter((o) =>
+    ["placed", "accepted", "preparing", "ready"].includes(o.status)
+  );
+  const paid = allOrders.filter((o) => o.payment.status === "paid");
 
   const todayRevenue = paid
     .filter((o) => o.payment.paidAt && o.payment.paidAt > Date.now() - 86400000)
@@ -112,11 +116,11 @@ export default function Cashier({ onPay }: CashierProps) {
   const filteredOrders = useMemo(() => {
     return allOrders.filter((order) => {
       // 1. Tab filter
-      if (activeTab === "all_active" && order.status === "completed") return false;
+      if (activeTab === "all_active" && (order.payment.status === "paid" || order.status === "cancelled")) return false;
       if (activeTab === "awaiting_payment" && (order.status !== "served" || order.payment.status !== "pending")) return false;
       if (activeTab === "bill_requests" && order.bill.status !== "requested") return false;
-      if (activeTab === "in_kitchen" && !["submitted", "received", "accepted", "preparing", "ready"].includes(order.status)) return false;
-      if (activeTab === "completed" && order.status !== "completed" && order.payment.status !== "paid") return false;
+      if (activeTab === "in_kitchen" && !["placed", "accepted", "preparing", "ready"].includes(order.status)) return false;
+      if (activeTab === "completed" && order.payment.status !== "paid") return false;
 
       // 2. Search query filter
       if (searchQuery.trim()) {
@@ -418,7 +422,7 @@ export default function Cashier({ onPay }: CashierProps) {
         <div className="space-y-3 mb-6">
           <AnimatePresence>
             {filteredOrders.map((order) => {
-              const canPay = order.status === "served" || order.bill.status === "approved" || order.status !== "completed";
+              const canPay = order.status !== "cancelled" && order.payment.status !== "paid";
 
               return (
                 <motion.div

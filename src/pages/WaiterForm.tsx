@@ -1,8 +1,8 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useStore } from "../store/store";
 import { fmtETB } from "../types";
-import type { OrderType, MenuCategoryDb, MenuItemDb, RestaurantTableDb } from "../types/database";
-import { waiterService, type ActiveWaiterSummary } from "../services/waiterService";
+import type { OrderType, MenuCategoryDb, MenuItemDb } from "../types/database";
+import { waiterService } from "../services/waiterService";
 import { motion, useReducedMotion } from "framer-motion";
 import {
   Plus,
@@ -16,7 +16,6 @@ import {
   ChatText,
   SpinnerGap,
   User,
-  Users,
 } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
@@ -34,15 +33,13 @@ export default function WaiterForm({ onBack }: { onBack: () => void }) {
 
   // Order configuration
   const [orderType, setOrderType] = useState<OrderType>("dine_in");
-  const [selectedTable, setSelectedTable] = useState<RestaurantTableDb | null>(null);
-  const [selectedWaiterId, setSelectedWaiterId] = useState<string>("");
+  const [waiterName, setWaiterName] = useState<string>("");
   const [cart, setCart] = useState<CartLineItem[]>([]);
   const [overallNotes, setOverallNotes] = useState("");
   const [activeInstructionsId, setActiveInstructionsId] = useState<number | null>(null);
 
-  // Database records
-  const [tables, setTables] = useState<RestaurantTableDb[]>([]);
-  const [waiters, setWaiters] = useState<ActiveWaiterSummary[]>([]);
+  // Database records & Managed Waiter Names
+  const [activeWaiterNames, setActiveWaiterNames] = useState<string[]>([]);
   const [categories, setCategories] = useState<MenuCategoryDb[]>([]);
   const [menuItems, setMenuItems] = useState<MenuItemDb[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<number | "All">("All");
@@ -52,60 +49,58 @@ export default function WaiterForm({ onBack }: { onBack: () => void }) {
 
   // Status & Async States
   const [loadingMenu, setLoadingMenu] = useState(true);
-  const [loadingWaiters, setLoadingWaiters] = useState(true);
-  const [loadingTables, setLoadingTables] = useState(true);
+  const [loadingActiveNames, setLoadingActiveNames] = useState(true);
+  const [namesError, setNamesError] = useState<string | null>(null);
   const [dbError, setDbError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submittedOrderNumber, setSubmittedOrderNumber] = useState<string | null>(null);
 
-  // Load menu, categories, active waiters, tables, and restaurant settings on mount
+  const loadActiveNames = useCallback(async () => {
+    setLoadingActiveNames(true);
+    setNamesError(null);
+    const res = await waiterService.fetchActiveWaiterNames();
+    if (res.error) {
+      setNamesError(res.error.message);
+      setActiveWaiterNames([]);
+    } else if (res.data) {
+      setActiveWaiterNames(res.data);
+    }
+    setLoadingActiveNames(false);
+  }, []);
+
+  // Load menu, categories, active waiter names, and restaurant settings on mount
   useEffect(() => {
     let mounted = true;
     async function loadData() {
       setLoadingMenu(true);
-      setLoadingWaiters(true);
-      setLoadingTables(true);
+      setLoadingActiveNames(true);
       setDbError(null);
+      setNamesError(null);
 
-      const [catsRes, itemsRes, waitersRes, tablesRes, settingsRes] = await Promise.all([
+      const [catsRes, itemsRes, namesRes, settingsRes] = await Promise.all([
         waiterService.fetchCategories(),
         waiterService.fetchMenuItems(),
-        waiterService.fetchActiveWaiters(),
-        waiterService.fetchTables(),
+        waiterService.fetchActiveWaiterNames(),
         waiterService.fetchRestaurantSettings(),
       ]);
 
       if (mounted) {
-        if (catsRes.error || itemsRes.error || waitersRes.error || tablesRes.error) {
+        if (catsRes.error || itemsRes.error) {
           const errMsg =
             catsRes.error?.message ||
             itemsRes.error?.message ||
-            waitersRes.error?.message ||
-            tablesRes.error?.message ||
             "Unable to connect to database tables.";
           setDbError(errMsg);
         }
 
+        if (namesRes.error) {
+          setNamesError(namesRes.error.message);
+        } else if (namesRes.data) {
+          setActiveWaiterNames(namesRes.data);
+        }
+
         if (catsRes.data) setCategories(catsRes.data);
         if (itemsRes.data) setMenuItems(itemsRes.data);
-
-        if (tablesRes.data) {
-          setTables(tablesRes.data);
-          // Auto-select first available active table for convenience if dine-in
-          const firstAvail = tablesRes.data.find((t) => t.status === "available" && t.is_active);
-          if (firstAvail) setSelectedTable(firstAvail);
-        }
-
-        if (waitersRes.data) {
-          setWaiters(waitersRes.data);
-          // Auto-select session staff if they match an active waiter in the database
-          const sessionWaiter = waitersRes.data.find((w) => w.id === session?.staffId);
-          if (sessionWaiter) {
-            setSelectedWaiterId(sessionWaiter.id);
-          } else if (waitersRes.data.length > 0) {
-            setSelectedWaiterId(waitersRes.data[0].id);
-          }
-        }
 
         if (settingsRes.data) {
           setTaxRate(settingsRes.data.tax_rate || 0);
@@ -113,8 +108,7 @@ export default function WaiterForm({ onBack }: { onBack: () => void }) {
         }
 
         setLoadingMenu(false);
-        setLoadingWaiters(false);
-        setLoadingTables(false);
+        setLoadingActiveNames(false);
       }
     }
 
@@ -122,10 +116,7 @@ export default function WaiterForm({ onBack }: { onBack: () => void }) {
     return () => {
       mounted = false;
     };
-  }, [session?.staffId]);
-
-  // Selected waiter profile details
-  const selectedWaiter = waiters.find((w) => w.id === selectedWaiterId);
+  }, []);
 
   // Filtered menu items by category and search term
   const filteredMenuItems = menuItems.filter((item) => {
@@ -199,30 +190,26 @@ export default function WaiterForm({ onBack }: { onBack: () => void }) {
       return;
     }
 
-    if (!selectedWaiterId) {
-      toast.error("Please select a waiter to record this order.");
+    const cleanName = waiterName.trim();
+    if (!cleanName) {
+      toast.error("Please enter your name to record this order.");
       return;
     }
 
-    if (orderType === "dine_in" && (!selectedTable || !selectedTable.id)) {
-      toast.error("Please select an available dining table for this dine-in order.");
+    if (cleanName.toLowerCase() === "not recorded") {
+      toast.error('The name "Not recorded" is reserved and cannot be used.');
       return;
     }
 
     setSubmitting(true);
 
     try {
-      const waiterName = selectedWaiter?.full_name || session?.staffName || "Staff Waiter";
-      const resolvedTableId = orderType === "dine_in" && selectedTable ? selectedTable.id : null;
-      const resolvedTableNumber = orderType === "dine_in" && selectedTable ? selectedTable.table_number : undefined;
-
       // 1. Submit atomically via Supabase Waiter Service (RPC create_waiter_order)
       const res = await waiterService.submitOrder({
-        waiterId: selectedWaiterId,
-        waiterName,
+        waiterName: cleanName,
         orderType,
-        tableId: resolvedTableId,
-        tableNumber: resolvedTableNumber,
+        tableId: null,
+        tableNumber: undefined,
         notes: overallNotes.trim(),
         items: cart.map((c) => ({
           menuItemId: c.menuItemId,
@@ -243,13 +230,6 @@ export default function WaiterForm({ onBack }: { onBack: () => void }) {
         return;
       }
 
-      // Mark assigned table as occupied in local state
-      if (orderType === "dine_in" && selectedTable) {
-        setTables((prev) =>
-          prev.map((t) => (t.id === selectedTable.id ? { ...t, status: "occupied" } : t))
-        );
-      }
-
       const confirmedOrderNum =
         res.data?.order_number ||
         (res.data?.id ? `SB-${res.data.id}` : `SB-${1000 + state.nextOrderNum}`);
@@ -259,12 +239,12 @@ export default function WaiterForm({ onBack }: { onBack: () => void }) {
         type: "ADD_ORDER",
         nextNum: state.nextOrderNum,
         order: {
-          table: orderType === "dine_in" && selectedTable ? parseInt(selectedTable.table_number, 10) || 1 : 0,
-          tableId: resolvedTableId,
-          tableNumber: resolvedTableNumber,
+          table: 0,
+          tableId: null,
+          tableNumber: undefined,
           orderType,
-          waiterId: selectedWaiterId,
-          waiterName,
+          waiterId: session?.staffId || "",
+          waiterName: cleanName,
           items: cart.map((c) => ({
             menuItemId: String(c.menuItemId),
             name: c.name,
@@ -274,7 +254,7 @@ export default function WaiterForm({ onBack }: { onBack: () => void }) {
           })),
           notes: overallNotes.trim(),
           total: res.data?.total_amount ? Number(res.data.total_amount) : totalAmount,
-          status: "submitted",
+          status: "placed",
         },
       });
 
@@ -304,11 +284,9 @@ export default function WaiterForm({ onBack }: { onBack: () => void }) {
           Order Reference: <span className="font-bold text-zinc-900">{submittedOrderNumber}</span>
         </p>
         <p className="text-sm text-zinc-500 mb-6">
-          {orderType === "dine_in" && selectedTable
-            ? `Dine-in at Table ${selectedTable.table_number}`
-            : "Takeaway order"}
+          {orderType === "dine_in" ? "Dine-in order" : "Takeaway order"}
           {" · "}
-          Server: <span className="font-semibold text-zinc-800">{selectedWaiter?.full_name || session?.staffName || "Staff Waiter"}</span>
+          Server: <span className="font-semibold text-zinc-800">{waiterName.trim() || "Staff Waiter"}</span>
           {" · Sent to kitchen"}
         </p>
 
@@ -335,8 +313,6 @@ export default function WaiterForm({ onBack }: { onBack: () => void }) {
               setSubmittedOrderNumber(null);
               setCart([]);
               setOverallNotes("");
-              const firstAvail = tables.find((t) => t.status === "available" && t.is_active);
-              if (firstAvail) setSelectedTable(firstAvail);
             }}
             className="flex-1 py-3 rounded-lg font-bold border border-zinc-200 text-zinc-700 hover:bg-zinc-100 transition text-sm"
           >
@@ -389,13 +365,7 @@ export default function WaiterForm({ onBack }: { onBack: () => void }) {
             <div className="grid grid-cols-2 gap-3">
               <button
                 type="button"
-                onClick={() => {
-                  setOrderType("dine_in");
-                  if (!selectedTable) {
-                    const firstAvail = tables.find((t) => t.status === "available" && t.is_active);
-                    if (firstAvail) setSelectedTable(firstAvail);
-                  }
-                }}
+                onClick={() => setOrderType("dine_in")}
                 className={`py-3 px-4 rounded-xl border font-bold text-sm flex items-center justify-center gap-2 transition cursor-pointer ${
                   orderType === "dine_in"
                     ? "border-zinc-900 bg-zinc-900 text-white shadow"
@@ -406,10 +376,7 @@ export default function WaiterForm({ onBack }: { onBack: () => void }) {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setOrderType("takeaway");
-                  setSelectedTable(null);
-                }}
+                onClick={() => setOrderType("takeaway")}
                 className={`py-3 px-4 rounded-xl border font-bold text-sm flex items-center justify-center gap-2 transition cursor-pointer ${
                   orderType === "takeaway"
                     ? "border-zinc-900 bg-zinc-900 text-white shadow"
@@ -421,125 +388,82 @@ export default function WaiterForm({ onBack }: { onBack: () => void }) {
             </div>
           </div>
 
-          {/* Dining Table Selection (Required for Dine-in to satisfy ck_dine_in_requires_table) */}
-          {orderType === "dine_in" && (
-            <div className="bg-white rounded-xl border border-zinc-200 p-4 shadow-sm">
-              <div className="flex items-center justify-between mb-2">
-                <label className="text-sm font-semibold text-zinc-800 flex items-center gap-1.5">
-                  <Users className="w-4 h-4 text-zinc-600" />
-                  Select Dining Table <span className="text-red-500">*</span>
-                </label>
-                <span className="text-xs text-zinc-500">
-                  {selectedTable ? `Table ${selectedTable.table_number} selected` : "Required for Dine-in"}
-                </span>
-              </div>
-              <p className="text-xs text-zinc-500 mb-3">
-                Select an available dining table for this customer.
-              </p>
-
-              {loadingTables ? (
-                <div className="py-3 flex items-center gap-2 text-xs text-zinc-500">
-                  <SpinnerGap className="w-4 h-4 animate-spin text-amber-500" />
-                  <span>Loading tables from database...</span>
-                </div>
-              ) : tables.length === 0 ? (
-                <div className="py-3 text-xs text-amber-600 bg-amber-50 p-2.5 rounded-lg border border-amber-200">
-                  No dining tables found in database.
-                </div>
-              ) : (
-                <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2 pt-1">
-                  {tables.map((tbl) => {
-                    const isAvail = tbl.status === "available" && tbl.is_active;
-                    const isSelected = selectedTable?.id === tbl.id;
-                    return (
-                      <button
-                        key={tbl.id}
-                        type="button"
-                        disabled={!isAvail}
-                        onClick={() => setSelectedTable(tbl)}
-                        className={`p-2.5 rounded-xl border text-center transition flex flex-col items-center justify-center cursor-pointer ${
-                          isSelected
-                            ? "border-zinc-900 bg-zinc-900 text-white shadow"
-                            : isAvail
-                            ? "border-zinc-200 bg-white text-zinc-800 hover:border-amber-400 hover:bg-amber-50"
-                            : "border-zinc-200 bg-zinc-100 text-zinc-400 opacity-60 cursor-not-allowed"
-                        }`}
-                      >
-                        <span className="font-bold text-sm">Table {tbl.table_number}</span>
-                        <span className="text-[11px] opacity-80 mt-0.5">Seats {tbl.capacity}</span>
-                        {!isAvail && (
-                          <span className="text-[9px] uppercase tracking-wider font-semibold mt-1 px-1.5 py-0.5 rounded bg-zinc-200 text-zinc-600">
-                            {tbl.status}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Waiter / Server Selection (Shared Tablet Workflow) */}
+          {/* Waiter / Server Name Attribution (Supabase-Managed List) */}
           <div className="bg-white rounded-xl border border-zinc-200 p-4 shadow-sm">
             <div className="flex items-center justify-between mb-2">
-              <label htmlFor="waiter-select" className="text-sm font-semibold text-zinc-800 flex items-center gap-1.5">
+              <label htmlFor="waiter-name-select" className="text-sm font-semibold text-zinc-800 flex items-center gap-1.5">
                 <User className="w-4 h-4 text-zinc-600" />
-                Select Waiter <span className="text-red-500">*</span>
+                Select Your Name <span className="text-red-500">*</span>
               </label>
-              <span className="text-xs text-zinc-500">Shared Tablet</span>
+              <span className="text-xs text-zinc-500">Staff Selection</span>
             </div>
             <p className="text-xs text-zinc-500 mb-3">
-              Select your name to record this order under your waiter profile.
+              Select your name from the managed staff list for order attribution.
             </p>
 
-            {loadingWaiters ? (
+            {loadingActiveNames ? (
               <div className="py-3 flex items-center gap-2 text-xs text-zinc-500">
                 <SpinnerGap className="w-4 h-4 animate-spin text-amber-500" />
-                <span>Loading active waiters from database...</span>
+                <span>Loading staff names from database...</span>
               </div>
-            ) : waiters.length === 0 ? (
-              <div className="py-3 text-xs text-amber-600 bg-amber-50 p-2.5 rounded-lg border border-amber-200">
-                No active waiter profiles found. Ensure waiter accounts exist in Supabase.
+            ) : namesError ? (
+              <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 flex items-center justify-between">
+                <span>Failed to load staff list: {namesError}</span>
+                <button
+                  type="button"
+                  onClick={loadActiveNames}
+                  className="px-2.5 py-1 bg-red-600 text-white rounded font-medium hover:bg-red-700 text-xs cursor-pointer"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : activeWaiterNames.length === 0 ? (
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-800">
+                <p className="font-semibold">No waiter names are set up yet.</p>
+                <p className="mt-0.5">Please ask the manager to add waiter names in Supabase.</p>
               </div>
             ) : (
               <div className="space-y-3">
-                {/* Dropdown Selector */}
                 <select
-                  id="waiter-select"
-                  value={selectedWaiterId}
-                  onChange={(e) => setSelectedWaiterId(e.target.value)}
-                  className="w-full py-2.5 px-3 rounded-lg border border-zinc-200 text-sm font-medium text-zinc-800 bg-white focus:outline-none focus:ring-2 focus:ring-amber-400"
+                  id="waiter-name-select"
+                  value={waiterName}
+                  onChange={(e) => setWaiterName(e.target.value)}
+                  className="w-full py-2.5 px-3 rounded-lg border border-zinc-200 text-sm font-medium text-zinc-800 bg-white focus:outline-none focus:ring-2 focus:ring-amber-400 cursor-pointer"
                 >
-                  <option value="" disabled>-- Select your name --</option>
-                  {waiters.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {w.full_name}
+                  <option value="">Select your name...</option>
+                  {activeWaiterNames.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
                     </option>
                   ))}
                 </select>
 
-                {/* Quick-tap Waiter Chips for Tablet Ease-of-Use */}
-                <div className="flex flex-wrap gap-2 pt-1">
-                  {waiters.map((w) => {
-                    const isSelected = selectedWaiterId === w.id;
-                    return (
-                      <button
-                        key={w.id}
-                        type="button"
-                        onClick={() => setSelectedWaiterId(w.id)}
-                        className={`py-1.5 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
-                          isSelected
-                            ? "bg-zinc-900 text-white shadow-xs"
-                            : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200 border border-zinc-200/60"
-                        }`}
-                      >
-                        <User className="w-3.5 h-3.5" />
-                        <span>{w.full_name}</span>
-                        {isSelected && <Check className="w-3.5 h-3.5 text-amber-400" />}
-                      </button>
-                    );
-                  })}
+                {/* Quick Select Chips */}
+                <div>
+                  <span className="text-[11px] font-semibold text-zinc-500 uppercase tracking-wider block mb-1.5">
+                    Quick Select:
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {activeWaiterNames.map((name) => {
+                      const isSelected = waiterName === name;
+                      return (
+                        <button
+                          key={name}
+                          type="button"
+                          onClick={() => setWaiterName(name)}
+                          className={`py-1.5 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                            isSelected
+                              ? "bg-zinc-900 text-white shadow-xs"
+                              : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200 border border-zinc-200/60"
+                          }`}
+                        >
+                          <User className="w-3.5 h-3.5" />
+                          <span>{name}</span>
+                          {isSelected && <Check className="w-3.5 h-3.5 text-amber-400" />}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             )}
@@ -658,15 +582,11 @@ export default function WaiterForm({ onBack }: { onBack: () => void }) {
               <div>
                 <h3 className="font-['Archivo'] font-bold text-base text-zinc-900">Order Summary</h3>
                 <p className="text-xs text-zinc-500 mt-0.5">
-                  Server: <span className="font-semibold text-zinc-700">{selectedWaiter?.full_name || "None selected"}</span>
+                  Server: <span className="font-semibold text-zinc-700">{waiterName.trim() || "Not entered"}</span>
                 </p>
               </div>
               <span className="text-xs px-2.5 py-1 rounded-full bg-zinc-100 font-semibold text-zinc-700 capitalize">
-                {orderType === "dine_in"
-                  ? selectedTable
-                    ? `Table ${selectedTable.table_number}`
-                    : "No Table Selected"
-                  : "Takeaway"}
+                {orderType === "dine_in" ? "Dine-in" : "Takeaway"}
               </span>
             </div>
 
@@ -794,7 +714,7 @@ export default function WaiterForm({ onBack }: { onBack: () => void }) {
                 {/* Submit Order Button */}
                 <button
                   type="button"
-                  disabled={submitting || cart.length === 0 || !selectedWaiterId || (orderType === "dine_in" && !selectedTable)}
+                  disabled={submitting || cart.length === 0 || !waiterName.trim() || activeWaiterNames.length === 0}
                   onClick={handleSubmit}
                   className="w-full py-3 rounded-xl font-bold text-zinc-900 text-sm flex items-center justify-center gap-2 transition hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed shadow cursor-pointer mt-4"
                   style={{ backgroundColor: "#FFC42E" }}
@@ -810,16 +730,15 @@ export default function WaiterForm({ onBack }: { onBack: () => void }) {
                   )}
                 </button>
 
-                {!selectedWaiterId && (
+                {activeWaiterNames.length === 0 ? (
                   <p className="text-[11px] text-amber-600 text-center mt-1">
-                    Please select a waiter above before submitting.
+                    No waiter names configured. Ask manager to add staff names in Supabase.
                   </p>
-                )}
-                {orderType === "dine_in" && !selectedTable && (
+                ) : !waiterName.trim() ? (
                   <p className="text-[11px] text-amber-600 text-center mt-1">
-                    Please select a dining table for dine-in orders.
+                    Please select your name above before submitting.
                   </p>
-                )}
+                ) : null}
               </div>
             )}
           </div>
