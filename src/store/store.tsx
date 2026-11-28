@@ -1,7 +1,14 @@
-import { createContext, useContext, useReducer, useEffect, useCallback, type ReactNode } from "react";
+import { createContext, useContext, useReducer, useEffect, useCallback, useState, type ReactNode } from "react";
 import type { AppState, Order, MenuItem, Staff, OrderStatus, Session, PaymentMethod } from "../types";
 import { computeTotal } from "../types";
 import { SEED_STATE } from "../data/seed";
+import { supabase } from "../lib/supabase";
+import {
+  signInWithStaffCredentials,
+  signOutStaff,
+  getExistingSupabaseSession,
+  resolveStaffSession,
+} from "../services/authService";
 
 // ─── Storage Keys ───
 const LS_KEY = "sunny-burger-state-v1";
@@ -190,8 +197,8 @@ interface StoreCtx {
   state: AppState;
   dispatch: React.Dispatch<Action>;
   session: Session | null;
-  login: (username: string, password: string) => string | null;
-  logout: () => void;
+  login: (username: string, password: string) => Promise<string | null>;
+  logout: () => Promise<void>;
 }
 
 const Ctx = createContext<StoreCtx | null>(null);
@@ -236,28 +243,77 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("storage", handler);
   }, [state.version]);
 
-  // Session
-  const getSession = useCallback((): Session | null => {
+  // Session state with sessionStorage quick-cache
+  const [session, setSession] = useState<Session | null>(() => {
     try {
       const raw = sessionStorage.getItem(SS_KEY);
       if (raw) return JSON.parse(raw);
     } catch { /* ignore */ }
     return null;
+  });
+
+  // Restore and synchronize Supabase Auth session on mount
+  useEffect(() => {
+    let mounted = true;
+
+    // 1. Initial Supabase session restoration
+    getExistingSupabaseSession().then((sbSession) => {
+      if (!mounted) return;
+      if (sbSession) {
+        setSession(sbSession);
+        sessionStorage.setItem(SS_KEY, JSON.stringify(sbSession));
+      } else {
+        // Clear cached session if Supabase has no active session
+        sessionStorage.removeItem(SS_KEY);
+        setSession(null);
+      }
+    });
+
+    // 2. Real-time auth state change subscription
+    const { data: authListener } = supabase.auth.onAuthStateChange(async (event, sbSession) => {
+      if (!mounted) return;
+      if (event === "SIGNED_IN" || event === "TOKEN_REFRESHED") {
+        if (sbSession?.user) {
+          try {
+            const staffSession = await resolveStaffSession(sbSession.user);
+            if (mounted) {
+              setSession(staffSession);
+              sessionStorage.setItem(SS_KEY, JSON.stringify(staffSession));
+            }
+          } catch {
+            // ignore
+          }
+        }
+      } else if (event === "SIGNED_OUT") {
+        if (mounted) {
+          setSession(null);
+          sessionStorage.removeItem(SS_KEY);
+        }
+      }
+    });
+
+    return () => {
+      mounted = false;
+      authListener?.subscription.unsubscribe();
+    };
   }, []);
 
-  const session = getSession();
-
-  const login = useCallback((username: string, password: string): string | null => {
-    const staff = state.staff.find((s) => s.username === username && s.password === password);
-    if (!staff) return "Invalid username or password.";
-    if (!staff.active) return "This account is deactivated. Contact admin.";
-    const sess: Session = { role: staff.role, staffId: staff.id, staffName: staff.name };
-    sessionStorage.setItem(SS_KEY, JSON.stringify(sess));
+  const login = useCallback(async (username: string, password: string): Promise<string | null> => {
+    const { session: staffSession, error } = await signInWithStaffCredentials(username, password);
+    if (error) {
+      return error;
+    }
+    if (staffSession) {
+      setSession(staffSession);
+      sessionStorage.setItem(SS_KEY, JSON.stringify(staffSession));
+    }
     return null;
-  }, [state.staff]);
+  }, []);
 
-  const logout = useCallback(() => {
+  const logout = useCallback(async () => {
+    await signOutStaff();
     sessionStorage.removeItem(SS_KEY);
+    setSession(null);
     window.location.reload();
   }, []);
 
