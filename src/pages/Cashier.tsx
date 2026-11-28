@@ -10,7 +10,7 @@ export default function Cashier({ onPay }: { onPay: (order: Order) => void }) {
   const reduce = useReducedMotion();
 
   const allOrders = state.orders;
-  const pending = allOrders.filter((o) => o.status !== "completed");
+  const pending = allOrders.filter((o) => o.payment.status !== "paid" && o.status !== "cancelled");
   const billRequests = allOrders.filter((o) => o.bill.status === "requested");
   const unpaid = allOrders.filter((o) => o.status === "served" && o.payment.status === "pending");
   const paid = allOrders.filter((o) => o.payment.status === "paid");

@@ -9,13 +9,10 @@ export type OrderType = "dine_in" | "takeaway";
 
 export type OrderStatusDb =
   | "placed"
-  | "submitted"
-  | "received"
   | "accepted"
   | "preparing"
   | "ready"
   | "served"
-  | "completed"
   | "cancelled";
 
 export type PaymentStatusDb =
@@ -94,6 +91,7 @@ export interface OrderDb {
   order_number: string;
   table_id: number | null;
   waiter_id: string;
+  waiter_name?: string | null;
   order_type: OrderType;
   order_status: OrderStatusDb;
   payment_status: PaymentStatusDb;
@@ -244,3 +242,97 @@ export interface AuditLogDb {
   new_values?: Record<string, unknown> | null;
   created_at: string;
 }
+
+// ─── 16. Order History & Detail View Models ───
+export interface OrderHistorySummary {
+  id: number;
+  order_number: string;
+  order_type: OrderType;
+  order_status: OrderStatusDb;
+  payment_status: PaymentStatusDb;
+  waiter_id: string;
+  waiter_name: string | null;
+  total_amount: number;
+  subtotal: number;
+  created_at: string;
+  item_count: number;
+}
+
+export interface OrderHistoryPageResult {
+  total_count: number;
+  limit: number;
+  offset: number;
+  orders: OrderHistorySummary[];
+}
+
+export interface OrderDetailResult {
+  order: {
+    id: number;
+    order_number: string;
+    order_type: OrderType;
+    order_status: OrderStatusDb;
+    payment_status: PaymentStatusDb;
+    waiter_id: string;
+    waiter_name: string | null;
+    notes?: string;
+    subtotal: number;
+    discount_amount: number;
+    tax_amount: number;
+    service_charge: number;
+    total_amount: number;
+    created_at: string;
+    updated_at: string;
+  };
+  items: Array<{
+    id: number;
+    menu_item_id: number;
+    item_name: string;
+    quantity: number;
+    unit_price: number;
+    line_total: number;
+    special_instructions?: string;
+    created_at: string;
+  }>;
+  status_history: Array<{
+    id: number;
+    previous_status: string | null;
+    new_status: string;
+    changed_by: string | null;
+    notes: string | null;
+    changed_at: string;
+  }>;
+  audit_entries: Array<{
+    id: number;
+    action: string;
+    user_id: string | null;
+    old_values: Record<string, unknown> | null;
+    new_values: Record<string, unknown> | null;
+    created_at: string;
+  }>;
+  bill_state: {
+    has_pending_bill_request: boolean;
+    has_approved_bill_request: boolean;
+    bill_exists: boolean;
+    bill_requested_or_issued: boolean;
+  };
+  can_add_items: boolean;
+  can_add_items_reason: string | null;
+}
+
+export interface HistoryFilterParams {
+  waiterName?: string | null;
+  orderType?: OrderType | null;
+  orderStatus?: OrderStatusDb | null;
+  startTime?: string | null;
+  endTime?: string | null;
+  search?: string | null;
+  limit?: number;
+  offset?: number;
+}
+
+export interface AddItemPayload {
+  menuItemId: number;
+  quantity: number;
+  specialInstructions?: string;
+}
+

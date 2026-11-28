@@ -55,22 +55,21 @@ async function runWaiterTests() {
   assert(!validateWaiterSelection("chef-uuid-1", sampleWaiters).valid, "Order placement rejected when selected profile is not a waiter");
   assert(validateWaiterSelection("waiter-uuid-1", sampleWaiters).valid, "Order placement succeeds with active waiter profile");
 
-  // Table selection workflow enforcing ck_dine_in_requires_table
+  // Table selection workflow - table-free ordering for both dine-in and takeaway
   function validateOrderPlacementWorkflow(orderType: OrderType, tableId: number | null) {
     if (!["dine_in", "takeaway"].includes(orderType)) {
       return { valid: false, error: "Invalid order type." };
     }
-    if (orderType === "dine_in" && (!tableId || typeof tableId !== "number")) {
-      return { valid: false, error: "A valid dining table must be selected for dine-in orders." };
-    }
-    return { valid: true, orderType, tableId: orderType === "dine_in" ? tableId : null };
+    // Sunny Burger ordering workflow operates without dining-table assignment.
+    // Both dine-in and takeaway submit without a table (tableId is null).
+    return { valid: true, orderType, tableId: null };
   }
 
   const dineInWithoutTable = validateOrderPlacementWorkflow("dine_in", null);
-  assert(!dineInWithoutTable.valid && dineInWithoutTable.error?.includes("dining table"), "Dine-in requires an active dining table selection");
+  assert(dineInWithoutTable.valid && dineInWithoutTable.tableId === null, "Dine-in succeeds with null table ID (table assignment removed)");
 
   const dineInWithTable = validateOrderPlacementWorkflow("dine_in", 3);
-  assert(dineInWithTable.valid && dineInWithTable.tableId === 3, "Dine-in succeeds with valid numeric table ID");
+  assert(dineInWithTable.valid && dineInWithTable.tableId === null, "Dine-in normalizes tableId to null");
 
   const takeawayTableFree = validateOrderPlacementWorkflow("takeaway", null);
   assert(takeawayTableFree.valid && takeawayTableFree.tableId === null, "Takeaway succeeds with null table ID");
@@ -277,10 +276,10 @@ async function runWaiterTests() {
 
   const orderPayload = {
     order_number: "SB-8492",
-    table_id: 1,
+    table_id: null,
     waiter_id: waiterUser.id,
     order_type: "dine_in" as const,
-    order_status: "submitted" as const,
+    order_status: "placed" as const,
     payment_status: "unpaid" as const,
     notes: "VIP guest",
     subtotal: subtotal,
@@ -290,8 +289,8 @@ async function runWaiterTests() {
     total_amount: totalAmount,
   };
 
-  assert(orderPayload.order_type === "dine_in" && orderPayload.table_id === 1, "Order master row has valid order_type and assigned numeric table_id satisfying ck_dine_in_requires_table");
-  assert(orderPayload.order_status === "submitted", "Initial order status is 'submitted'");
+  assert(orderPayload.order_type === "dine_in" && orderPayload.table_id === null, "Order master row has valid order_type and table_id = null (dining-table constraint removed)");
+  assert(orderPayload.order_status === "placed", "Initial order status is 'placed' (conforming to orders_order_status_check)");
   assert(orderPayload.payment_status === "unpaid", "Initial payment status is 'unpaid'");
   assert(orderPayload.waiter_id === waiterUser.id, "Order waiter_id matches logged-in waiter");
 
@@ -312,12 +311,11 @@ async function runWaiterTests() {
   // 4. Order Status Progression & Role Boundaries
   console.log("\n--- 4. Order Status Progression & Role Boundaries ---");
   const validTransitions: Record<string, string[]> = {
-    submitted: ["accepted", "cancelled"],
+    placed: ["accepted", "cancelled"],
     accepted: ["preparing", "cancelled"],
     preparing: ["ready", "cancelled"],
     ready: ["served"],
-    served: ["completed"],
-    completed: [],
+    served: [],
     cancelled: [],
   };
 
@@ -327,7 +325,7 @@ async function runWaiterTests() {
 
   assert(canTransition("ready", "served"), "Waiter can transition order from 'ready' to 'served'");
   assert(!canTransition("preparing", "served"), "Cannot skip 'ready' to go straight from 'preparing' to 'served'");
-  assert(!canTransition("completed", "preparing"), "Cannot transition a completed order");
+  assert(!canTransition("served", "preparing"), "Cannot transition a served order back to preparing");
 
   // Verify Waiter cannot verify payments or approve bills
   const waiterPermittedActions = ["SUBMIT_ORDER", "MARK_SERVED", "REQUEST_BILL", "MODIFY_ORDER", "RELEASE_TABLE", "CANCEL_ORDER"];
@@ -338,18 +336,17 @@ async function runWaiterTests() {
   // 5. Order Modification (PART 3)
   console.log("\n--- 5. Order Modification & Invariants ---");
   function canModifyOrder(orderStatus: string, paymentStatus: string): boolean {
-    if (["ready", "served", "completed", "cancelled"].includes(orderStatus) || paymentStatus === "paid") {
+    if (["ready", "served", "cancelled"].includes(orderStatus) || paymentStatus === "paid") {
       return false;
     }
     return true;
   }
 
-  assert(canModifyOrder("submitted", "unpaid"), "Submitted order can be modified");
+  assert(canModifyOrder("placed", "unpaid"), "Placed order can be modified");
   assert(canModifyOrder("accepted", "unpaid"), "Accepted order can be modified");
   assert(canModifyOrder("preparing", "unpaid"), "Preparing order can be modified (with urgent kitchen warning)");
   assert(!canModifyOrder("ready", "unpaid"), "Ready order cannot be modified");
   assert(!canModifyOrder("served", "unpaid"), "Served order cannot be modified");
-  assert(!canModifyOrder("completed", "unpaid"), "Completed order cannot be modified");
   assert(!canModifyOrder("cancelled", "unpaid"), "Cancelled order cannot be modified");
   assert(!canModifyOrder("served", "paid"), "Paid order cannot be modified");
 
@@ -371,8 +368,8 @@ async function runWaiterTests() {
   // 6. Order Cancellation (PART 2.6)
   console.log("\n--- 6. Order Cancellation Rules ---");
   function canCancelOrder(orderStatus: string, paymentStatus: string, reason: string): { allowed: boolean; error?: string } {
-    if (["completed", "cancelled"].includes(orderStatus) || paymentStatus === "paid") {
-      return { allowed: false, error: "Completed or paid orders cannot be cancelled." };
+    if (["served", "cancelled"].includes(orderStatus) || paymentStatus === "paid") {
+      return { allowed: false, error: "Served, cancelled, or paid orders cannot be cancelled." };
     }
     if (!reason || reason.trim() === "") {
       return { allowed: false, error: "Cancellation requires a valid reason." };
@@ -380,9 +377,9 @@ async function runWaiterTests() {
     return { allowed: true };
   }
 
-  assert(!canCancelOrder("submitted", "unpaid", "").allowed, "Cancellation requires a non-empty reason");
-  assert(canCancelOrder("submitted", "unpaid", "Customer changed mind").allowed, "Submitted order can be cancelled with reason");
-  assert(!canCancelOrder("completed", "paid", "Customer requested").allowed, "Completed and paid orders cannot be cancelled");
+  assert(!canCancelOrder("placed", "unpaid", "").allowed, "Cancellation requires a non-empty reason");
+  assert(canCancelOrder("placed", "unpaid", "Customer changed mind").allowed, "Placed order can be cancelled with reason");
+  assert(!canCancelOrder("served", "paid", "Customer requested").allowed, "Served and paid orders cannot be cancelled");
 
   // Conditional table release on cancellation simulation
   function shouldReleaseTableOnCancellation(
@@ -403,8 +400,8 @@ async function runWaiterTests() {
 
   const tableOrders = [
     { id: 101, tableId: 5, orderType: "dine_in", status: "preparing", paymentStatus: "unpaid" },
-    { id: 102, tableId: 5, orderType: "dine_in", status: "submitted", paymentStatus: "unpaid" },
-    { id: 103, tableId: 7, orderType: "dine_in", status: "submitted", paymentStatus: "unpaid" },
+    { id: 102, tableId: 5, orderType: "dine_in", status: "placed", paymentStatus: "unpaid" },
+    { id: 103, tableId: 7, orderType: "dine_in", status: "placed", paymentStatus: "unpaid" },
   ];
 
   assert(
@@ -453,7 +450,7 @@ async function runWaiterTests() {
     { id: "SB-01", waiterName: "Alex Waiter", waiterId: "waiter-uuid-1", status: "preparing", billRequested: false },
     { id: "SB-02", waiterName: "Alex Waiter", waiterId: "waiter-uuid-1", status: "ready", billRequested: false },
     { id: "SB-03", waiterName: "Alex Waiter", waiterId: "waiter-uuid-1", status: "served", billRequested: true },
-    { id: "SB-04", waiterName: "Alex Waiter", waiterId: "waiter-uuid-1", status: "completed", billRequested: false },
+    { id: "SB-04", waiterName: "Alex Waiter", waiterId: "waiter-uuid-1", status: "placed", billRequested: false },
     { id: "SB-05", waiterName: "Alex Waiter", waiterId: "waiter-uuid-1", status: "cancelled", billRequested: false },
     // Order belonging to another waiter
     { id: "SB-06", waiterName: "Sarah Waiter", waiterId: "waiter-uuid-2", status: "ready", billRequested: false },
@@ -467,23 +464,23 @@ async function runWaiterTests() {
 
   const metrics = {
     total: myOrders.length,
-    active: myOrders.filter((o) => !["completed", "cancelled"].includes(o.status)).length,
+    active: myOrders.filter((o) => !["served", "cancelled"].includes(o.status)).length,
+    placed: myOrders.filter((o) => o.status === "placed").length,
     preparing: myOrders.filter((o) => o.status === "preparing").length,
     ready: myOrders.filter((o) => o.status === "ready").length,
     served: myOrders.filter((o) => o.status === "served").length,
-    pendingBill: myOrders.filter((o) => o.billRequested && o.status !== "completed").length,
-    completed: myOrders.filter((o) => o.status === "completed").length,
+    pendingBill: myOrders.filter((o) => o.billRequested && o.status === "served").length,
     cancelled: myOrders.filter((o) => o.status === "cancelled").length,
   };
 
   assert(metrics.total === 5, "Total orders count matches waiter's orders (5)");
+  assert(metrics.placed === 1, "Placed orders count is accurate (1)");
   assert(metrics.preparing === 1, "Preparing orders count is accurate (1)");
   assert(metrics.ready === 1, "Ready orders count is accurate (1)");
   assert(metrics.served === 1, "Served orders count is accurate (1)");
   assert(metrics.pendingBill === 1, "Pending bill orders count is accurate (1)");
-  assert(metrics.completed === 1, "Completed orders count is accurate (1)");
   assert(metrics.cancelled === 1, "Cancelled orders count is accurate (1)");
-  assert(metrics.active === 3, "Active orders excludes completed and cancelled orders (3)");
+  assert(metrics.active === 3, "Active orders excludes served and cancelled orders (3)");
 
   // 9. Supabase Service Error Transparency & Validation (No Silent Mock Fallbacks)
   console.log("\n--- 9. Supabase Service Validation & Real Error Propagation ---");
@@ -499,20 +496,20 @@ async function runWaiterTests() {
   const noWaiterRes = await waiterService.submitOrder({
     waiterId: "",
     orderType: "dine_in",
-    tableId: 1,
+    tableId: null,
     items: [{ menuItemId: 1, quantity: 1 }],
   });
   assert(noWaiterRes.data === null && noWaiterRes.error?.message.includes("waiter"), "submitOrder rejects order when waiterId is empty");
 
-  const dineInMissingTableRes = await waiterService.submitOrder({
+  const dineInTableFreeRes = await waiterService.submitOrder({
     waiterId: "00000000-0000-0000-0000-000000000002",
     orderType: "dine_in",
     tableId: null,
     items: [{ menuItemId: 1, quantity: 1 }],
   });
   assert(
-    dineInMissingTableRes.data === null && dineInMissingTableRes.error?.message.includes("dining table"),
-    "submitOrder rejects dine-in order when tableId is null (enforcing ck_dine_in_requires_table)"
+    !dineInTableFreeRes.error?.message.includes("dining table"),
+    "submitOrder accepts dine-in order with null tableId (table assignment removed)"
   );
 
   const takeawayNullTableRes = await waiterService.submitOrder({
@@ -613,8 +610,8 @@ async function runWaiterTests() {
   // Test realtime subscription cleanup
   const unsubscribe = waiterService.subscribeToWaiterUpdates(
     "00000000-0000-0000-0000-000000000002",
-    () => {},
-    () => {}
+    () => { },
+    () => { }
   );
   assert(typeof unsubscribe === "function", "subscribeToWaiterUpdates returns cleanup unsubscribe function");
   unsubscribe();
@@ -627,6 +624,7 @@ async function runWaiterTests() {
   if (failed > 0) {
     process.exit(1);
   }
+  process.exit(0);
 }
 
 runWaiterTests().catch((err) => {

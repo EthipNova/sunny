@@ -1,17 +1,22 @@
 import { supabase } from "../lib/supabase.ts";
 import type {
-  ProfileDb,
   MenuCategoryDb,
   MenuItemDb,
   RestaurantTableDb,
   OrderDb,
-  OrderItemDb,
   OrderStatusHistoryDb,
   BillRequestDb,
   BillDb,
   NotificationDb,
   RestaurantSettingsDb,
   OrderType,
+  OrderStatusDb,
+  PaymentStatusDb,
+  OrderHistorySummary,
+  OrderHistoryPageResult,
+  OrderDetailResult,
+  HistoryFilterParams,
+  AddItemPayload,
 } from "../types/database.ts";
 
 export interface ActiveWaiterSummary {
@@ -20,8 +25,8 @@ export interface ActiveWaiterSummary {
 }
 
 export interface CreateOrderParams {
-  waiterId: string;
-  waiterName?: string;
+  waiterId?: string;
+  waiterName: string;
   orderType: OrderType;
   tableId?: number | null;
   tableNumber?: string;
@@ -82,6 +87,61 @@ export function getSupabaseStatus() {
  * Directly connected to Supabase PostgreSQL database.
  * No mock data or silent fallback substitutions.
  */
+/**
+ * Safely parses the live get_waiter_order_history_page RPC JSONB response.
+ * The RPC returns a single jsonb object: { total_count, limit, offset, orders[] }.
+ * It is NOT an array (no data[0]).
+ * Reads data.total_count and data.orders directly.
+ * Maps fields strictly from the live RPC keys:
+ * id, order_number, order_type, order_status, payment_status,
+ * waiter_id, waiter_name, total_amount, subtotal, created_at, item_count.
+ * Does NOT read table_number or updated_at.
+ */
+export function parseOrderHistoryResponse(data: unknown): OrderHistoryPageResult {
+  if (!data || typeof data !== "object") {
+    return {
+      total_count: 0,
+      limit: 20,
+      offset: 0,
+      orders: [],
+    };
+  }
+
+  const rawObj = data as Record<string, unknown>;
+  const totalCount =
+    typeof rawObj.total_count === "number"
+      ? rawObj.total_count
+      : Number(rawObj.total_count || 0);
+  const limit = typeof rawObj.limit === "number" ? rawObj.limit : Number(rawObj.limit || 20);
+  const offset = typeof rawObj.offset === "number" ? rawObj.offset : Number(rawObj.offset || 0);
+
+  const rawOrders = Array.isArray(rawObj.orders) ? rawObj.orders : [];
+
+  const orders: OrderHistorySummary[] = rawOrders.map((rawItem: unknown) => {
+    const item = (rawItem && typeof rawItem === "object" ? rawItem : {}) as Record<string, unknown>;
+    return {
+      id: Number(item.id),
+      order_number: String(item.order_number ?? ""),
+      order_type: item.order_type as OrderType,
+      order_status: item.order_status as OrderStatusDb,
+      payment_status: item.payment_status as PaymentStatusDb,
+      waiter_id: String(item.waiter_id ?? ""),
+      waiter_name: item.waiter_name != null ? String(item.waiter_name) : null,
+      total_amount: Number(item.total_amount ?? 0),
+      subtotal: Number(item.subtotal ?? 0),
+      created_at: String(item.created_at ?? ""),
+      item_count: Number(item.item_count ?? 0),
+    };
+  });
+
+  return {
+    total_count: isNaN(totalCount) ? 0 : totalCount,
+    limit: isNaN(limit) ? 20 : limit,
+    offset: isNaN(offset) ? 0 : offset,
+    orders,
+  };
+}
+
 export const waiterService = {
   /**
    * Fetch menu categories from menu_categories
@@ -267,13 +327,8 @@ export const waiterService = {
       return { data: null, error: new Error("Order must contain at least one item.") };
     }
 
-    if (!params.waiterId || params.waiterId.trim() === "") {
-      return { data: null, error: new Error("Please select a waiter to record the order.") };
-    }
-
-    // Enforce database constraint ck_dine_in_requires_table at service boundary
-    if (params.orderType === "dine_in" && (!params.tableId || typeof params.tableId !== "number")) {
-      return { data: null, error: new Error("A valid dining table must be selected for dine-in orders.") };
+    if (!params.waiterName || params.waiterName.trim() === "") {
+      return { data: null, error: new Error("Please enter a waiter name to record the order.") };
     }
 
     try {
@@ -285,10 +340,11 @@ export const waiterService = {
 
       const { data, error } = await supabase.rpc("create_waiter_order", {
         p_order_type: params.orderType,
-        p_table_id: params.orderType === "dine_in" ? params.tableId : null,
+        p_table_id: null,
         p_items: rpcItems,
         p_notes: params.notes || "",
-        p_waiter_id: params.waiterId || null,
+        p_waiter_id: null,
+        p_waiter_name: params.waiterName.trim(),
       });
 
       if (error) {
@@ -377,7 +433,8 @@ export const waiterService = {
    * Primary path invokes atomic RPC serve_waiter_order ensuring status progression
    * and order_status_history audit trail occur in a single database transaction.
    */
-  async markOrderServed(orderId: number, waiterId: string): Promise<ServiceResult<OrderDb>> {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  async markOrderServed(orderId: number, _waiterId?: string): Promise<ServiceResult<OrderDb>> {
     try {
       // Invoke atomic RPC serve_waiter_order (updates order to served, writes audit history, emits notification in single transaction)
       const { data: rpcData, error: rpcError } = await supabase.rpc("serve_waiter_order", {
@@ -402,7 +459,8 @@ export const waiterService = {
     orderId: number,
     waiterId: string,
     reason: string,
-    tableId?: number | null
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    _tableId?: number | null
   ): Promise<ServiceResult<OrderDb>> {
     if (!reason || reason.trim() === "") {
       return { data: null, error: new Error("Cancellation requires a valid reason.") };
@@ -533,6 +591,148 @@ export const waiterService = {
   },
 
   /**
+   * Fetch distinct waiter names recorded in past orders for filter & suggestions
+   */
+  async fetchDistinctWaiterNames(): Promise<ServiceResult<string[]>> {
+    try {
+      const { data, error } = await supabase.rpc("get_distinct_waiter_names");
+      if (error) {
+        hasRlsError = error.code === "42501";
+        lastErrorMessage = error.message;
+        console.warn("[waiterService.fetchDistinctWaiterNames] RPC error:", error.message);
+        return { data: null, error: new Error(error.message), isRlsBlocked: hasRlsError };
+      }
+      return { data: (data as string[]) || [], error: null };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { data: null, error: new Error(msg), isRlsBlocked: true };
+    }
+  },
+
+  /**
+   * Fetch active waiter names from Supabase managed list (waiter_names)
+   * Uses RPC get_active_waiter_names
+   */
+  async fetchActiveWaiterNames(): Promise<ServiceResult<string[]>> {
+    try {
+      const { data, error } = await supabase.rpc("get_active_waiter_names");
+      if (error) {
+        hasRlsError = error.code === "42501";
+        lastErrorMessage = error.message;
+        console.warn("[waiterService.fetchActiveWaiterNames] RPC error:", error.message);
+        return { data: null, error: new Error(error.message), isRlsBlocked: hasRlsError };
+      }
+      return { data: (data as string[]) || [], error: null };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { data: null, error: new Error(msg), isRlsBlocked: true };
+    }
+  },
+
+  /**
+   * Fetch paginated waiter order history with server-side filters
+   */
+  async fetchOrderHistoryPage(params: HistoryFilterParams): Promise<ServiceResult<OrderHistoryPageResult>> {
+    try {
+      const cleanWaiterName = params.waiterName?.trim() || null;
+      const cleanOrderType = params.orderType?.trim() || null;
+      const cleanOrderStatus = params.orderStatus?.trim() || null;
+      const cleanSearch = params.search?.trim() || null;
+      const cleanStartTime = params.startTime?.trim() || null;
+      const cleanEndTime = params.endTime?.trim() || null;
+
+      const { data, error } = await supabase.rpc("get_waiter_order_history_page", {
+        p_waiter_name: cleanWaiterName && cleanWaiterName.toLowerCase() !== "all" ? cleanWaiterName : null,
+        p_order_type: cleanOrderType && cleanOrderType.toLowerCase() !== "all" ? cleanOrderType : null,
+        p_order_status: cleanOrderStatus && cleanOrderStatus.toLowerCase() !== "all" ? cleanOrderStatus : null,
+        p_start_time: cleanStartTime,
+        p_end_time: cleanEndTime,
+        p_search: cleanSearch,
+        p_limit: Math.min(50, Math.max(1, params.limit || 20)),
+        p_offset: Math.max(0, params.offset || 0),
+      });
+
+      if (error) {
+        hasRlsError = error.code === "42501";
+        lastErrorMessage = error.message;
+        console.warn("[waiterService.fetchOrderHistoryPage] RPC error:", error.message);
+        return { data: null, error: new Error(error.message), isRlsBlocked: hasRlsError };
+      }
+
+      const parsed = parseOrderHistoryResponse(data);
+      return { data: parsed, error: null };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { data: null, error: new Error(msg), isRlsBlocked: true };
+    }
+  },
+
+  /**
+   * Fetch complete order details including items, audit logs, and can_add_items flag
+   */
+  async fetchOrderDetail(orderId: number): Promise<ServiceResult<OrderDetailResult>> {
+    try {
+      const { data, error } = await supabase.rpc("get_waiter_order_detail", {
+        p_order_id: orderId,
+      });
+
+      if (error) {
+        hasRlsError = error.code === "42501";
+        lastErrorMessage = error.message;
+        console.warn("[waiterService.fetchOrderDetail] RPC error:", error.message);
+        return { data: null, error: new Error(error.message), isRlsBlocked: hasRlsError };
+      }
+
+      return { data: data as OrderDetailResult, error: null };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { data: null, error: new Error(msg), isRlsBlocked: true };
+    }
+  },
+
+  /**
+   * Add new line items to an existing placed & unpaid order
+   */
+  async addItemsToOrder(
+    orderId: number,
+    items: AddItemPayload[],
+    waiterName: string
+  ): Promise<ServiceResult<OrderDb>> {
+    if (!items || items.length === 0) {
+      return { data: null, error: new Error("Must select at least one item to add.") };
+    }
+    if (!waiterName || waiterName.trim() === "") {
+      return { data: null, error: new Error("Please enter your name to add items.") };
+    }
+
+    try {
+      const rpcItems = items.map((i) => ({
+        menu_item_id: i.menuItemId,
+        quantity: i.quantity,
+        special_instructions: i.specialInstructions || null,
+      }));
+
+      const { data, error } = await supabase.rpc("add_items_to_waiter_order", {
+        p_order_id: orderId,
+        p_items: rpcItems,
+        p_waiter_name: waiterName.trim(),
+      });
+
+      if (error) {
+        hasRlsError = error.code === "42501";
+        lastErrorMessage = error.message;
+        console.warn("[waiterService.addItemsToOrder] RPC error:", error.message);
+        return { data: null, error: new Error(error.message), isRlsBlocked: hasRlsError };
+      }
+
+      return { data: data as OrderDb, error: null };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { data: null, error: new Error(msg), isRlsBlocked: true };
+    }
+  },
+
+  /**
    * Realtime subscription for orders, bill requests, and notifications
    */
   subscribeToWaiterUpdates(
@@ -576,4 +776,6 @@ export const waiterService = {
       supabase.removeChannel(channel);
     };
   },
+
+  parseOrderHistoryResponse,
 };

@@ -186,11 +186,13 @@ async function runRealSecurityAudit() {
 
   try {
     // Setup: Create a controlled test order via Waiter RPC
+    // Note: p_waiter_name requires a matching active entry in public.waiter_names ('Henok Lema')
     const { data: orderData, error: orderErr } = await waiterClient.rpc("create_waiter_order", {
       p_order_type: "dine_in",
       p_table_id: testTableId,
       p_items: [{ menu_item_id: 1, quantity: 1, special_instructions: "Security Test" }],
       p_notes: "Automated Security Audit Test Order",
+      p_waiter_name: "Henok Lema",
     });
 
     if (!orderErr && orderData?.id) {

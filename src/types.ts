@@ -11,23 +11,19 @@ export type Role = "waiter" | "chef" | "cashier" | "admin";
 
 // ─── Order Status Pipeline ───
 export type OrderStatus =
-  | "submitted"
-  | "received"
+  | "placed"
   | "accepted"
   | "preparing"
   | "ready"
   | "served"
-  | "completed"
   | "cancelled";
 
 export const ORDER_STATUS_FLOW: OrderStatus[] = [
-  "submitted",
-  "received",
+  "placed",
   "accepted",
   "preparing",
   "ready",
   "served",
-  "completed",
 ];
 
 // ─── Bill & Payment ───

@@ -23,7 +23,7 @@ export default function Chef() {
   const [muted, setMuted] = useState(false);
   const [, setTick] = useState(0);
   const audioCtxRef = useRef<AudioContext | null>(null);
-  const prevOrderCount = useRef(state.orders.filter((o) => o.status === "submitted").length);
+  const prevOrderCount = useRef(state.orders.filter((o) => o.status === "placed").length);
 
   // Live elapsed timer
   useEffect(() => {
@@ -31,10 +31,10 @@ export default function Chef() {
     return () => clearInterval(interval);
   }, []);
 
-  // Auto-mark received on mount
+  // Auto-mark received (accept order) on mount
   useEffect(() => {
     state.orders
-      .filter((o) => o.status === "submitted")
+      .filter((o) => o.status === "placed")
       .forEach((o) => dispatch({ type: "MARK_RECEIVED", orderId: o.id }));
   }, []);
 
@@ -57,16 +57,16 @@ export default function Chef() {
   }, [muted]);
 
   useEffect(() => {
-    const newSubmitted = state.orders.filter((o) => o.status === "submitted").length;
-    if (newSubmitted > prevOrderCount.current) {
+    const newPlaced = state.orders.filter((o) => o.status === "placed").length;
+    if (newPlaced > prevOrderCount.current) {
       beep();
       toast.info("New order received!");
     }
-    prevOrderCount.current = newSubmitted;
-  }, [state.orders.filter((o) => o.status === "submitted").length]);
+    prevOrderCount.current = newPlaced;
+  }, [state.orders.filter((o) => o.status === "placed").length]);
 
   const columns: { label: string; statuses: string[] }[] = [
-    { label: "NEW", statuses: ["submitted", "received"] },
+    { label: "NEW", statuses: ["placed"] },
     { label: "ACCEPTED", statuses: ["accepted"] },
     { label: "PREPARING", statuses: ["preparing"] },
     { label: "READY", statuses: ["ready"] },

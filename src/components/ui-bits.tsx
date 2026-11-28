@@ -5,13 +5,11 @@ import { CircleNotch, Warning } from "@phosphor-icons/react";
 
 // ─── Status Badge ───
 const STATUS_COLORS: Record<OrderStatus, string> = {
-  submitted: "bg-zinc-200 text-zinc-800",
-  received: "bg-blue-100 text-blue-800",
+  placed: "bg-blue-100 text-blue-800",
   accepted: "bg-indigo-100 text-indigo-800",
   preparing: "bg-amber-100 text-amber-800",
   ready: "bg-green-100 text-green-800",
   served: "bg-emerald-100 text-emerald-800",
-  completed: "bg-zinc-100 text-zinc-600",
   cancelled: "bg-red-100 text-red-800",
 };
 
