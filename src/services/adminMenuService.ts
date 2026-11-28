@@ -187,31 +187,22 @@ export class AdminMenuService {
       throw new Error(`Failed to fetch menu items: ${error.message}`);
     }
 
-    return (data || []).map((item: {
-      id: number | string;
-      category_id: number | string | null;
-      category?: { name?: string } | null;
-      name: string;
-      description?: string | null;
-      image_url?: string | null;
-      price: number | string;
-      is_available: boolean;
-      created_by?: string | null;
-      created_at?: string | null;
-      updated_at?: string | null;
-    }) => ({
-      id: Number(item.id),
-      category_id: item.category_id !== null && item.category_id !== undefined ? Number(item.category_id) : null,
-      category_name: item.category?.name || undefined,
-      name: item.name,
-      description: item.description || "",
-      image_url: item.image_url || "",
-      price: Number(item.price),
-      is_available: Boolean(item.is_available),
-      created_by: item.created_by,
-      created_at: item.created_at || "",
-      updated_at: item.updated_at || "",
-    }));
+    return (data || []).map((item) => {
+      const cat = Array.isArray(item.category) ? item.category[0] : item.category;
+      return {
+        id: Number(item.id),
+        category_id: item.category_id !== null && item.category_id !== undefined ? Number(item.category_id) : null,
+        category_name: cat?.name || undefined,
+        name: item.name,
+        description: item.description || "",
+        image_url: item.image_url || "",
+        price: Number(item.price),
+        is_available: Boolean(item.is_available),
+        created_by: item.created_by,
+        created_at: item.created_at || "",
+        updated_at: item.updated_at || "",
+      };
+    });
   }
 
   /**
