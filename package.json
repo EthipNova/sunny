@@ -10,9 +10,10 @@
     "lint": "eslint .",
     "preview": "vite preview --host 0.0.0.0",
     "build:watch": "vite build --watch",
-    "test": "node --env-file=.env --experimental-strip-types tests/auth.test.ts && node --env-file=.env --experimental-strip-types tests/waiter.test.ts",
+    "test": "node --env-file=.env --experimental-strip-types tests/auth.test.ts && node --env-file=.env --experimental-strip-types tests/waiter.test.ts && node --env-file=.env --experimental-strip-types tests/waiter-history-filters.test.ts",
     "test:auth": "node --env-file=.env --experimental-strip-types tests/auth.test.ts",
     "test:waiter": "node --env-file=.env --experimental-strip-types tests/waiter.test.ts",
+    "test:history-filters": "node --env-file=.env --experimental-strip-types tests/waiter-history-filters.test.ts",
     "test:live": "node --env-file=.env --experimental-strip-types tests/live-supabase.test.ts",
     "test:security": "node --env-file=.env --experimental-strip-types tests/security-audit.test.ts"
   },
