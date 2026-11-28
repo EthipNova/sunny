@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { useStore } from "../store/store";
 import { BRAND_GOLD } from "../types";
-import { User, Lock, ArrowRight } from "@phosphor-icons/react";
+import { User, Lock, ArrowRight, Eye, EyeSlash } from "@phosphor-icons/react";
 import { motion, useReducedMotion } from "framer-motion";
 
 const CLASSIC_BURGER_IMG = "/images/classic-beef-burger-8c71a987-1795288851854.webp";
@@ -29,6 +29,7 @@ export default function Login() {
   const navigate = useNavigate();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const reduce = useReducedMotion();
@@ -55,16 +56,6 @@ export default function Login() {
     }
   };
 
-  const quickLogin = async (user: string) => {
-    setLoading(true);
-    setError(null);
-    const err = await login(user, "sunny123");
-    setLoading(false);
-    if (err) {
-      setError(err);
-    }
-  };
-
   return (
     <div className="min-h-screen flex">
       {/* Left brand panel */}
@@ -82,7 +73,7 @@ export default function Login() {
               Restaurant<br />Management<br />System
             </h2>
             <p className="mt-4 text-zinc-200 text-lg">Waiter. Chef. Cashier. Admin.<br />One synced kitchen.</p>
-            <p className="mt-8 text-[13px] text-zinc-400">Demo credentials shown on the right.</p>
+            <p className="mt-8 text-[13px] text-zinc-400">Sign in using the username and password assigned by your administrator.</p>
           </div>
         </div>
       </div>
@@ -124,13 +115,21 @@ export default function Login() {
                 <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-zinc-400" />
                 <input
                   id="password"
-                  type="password"
+                  type={showPassword ? "text" : "password"}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className="w-full pl-10 pr-4 py-3 rounded-lg border border-zinc-300 focus:ring-2 focus:ring-amber-400 focus:border-amber-400 outline-none text-zinc-900"
-                  placeholder="sunny123"
+                  className="w-full pl-10 pr-11 py-3 rounded-lg border border-zinc-300 focus:ring-2 focus:ring-amber-400 focus:border-amber-400 outline-none text-zinc-900"
+                  placeholder="Enter your password"
                   autoComplete="current-password"
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 p-1"
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                >
+                  {showPassword ? <EyeSlash className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
               </div>
             </div>
 
@@ -152,28 +151,11 @@ export default function Login() {
             </button>
           </form>
 
-          {/* Quick role buttons */}
-          <div className="mt-8">
-            <p className="text-[13px] font-medium text-zinc-500 uppercase tracking-wide mb-3">Quick Demo Access</p>
-            <div className="grid grid-cols-2 gap-2">
-              {[
-                { label: "Waiter", user: "waiter1" },
-                { label: "Chef", user: "chef1" },
-                { label: "Cashier", user: "cashier1" },
-                { label: "Admin", user: "admin" },
-              ].map((r) => (
-                <button
-                  key={r.user}
-                  type="button"
-                  disabled={loading}
-                  onClick={() => quickLogin(r.user)}
-                  className="py-2.5 px-3 rounded-lg border border-zinc-200 bg-white text-sm font-medium text-zinc-700 hover:border-amber-400 hover:bg-amber-50 transition disabled:opacity-50 cursor-pointer"
-                >
-                  Enter as {r.label}
-                </button>
-              ))}
-            </div>
-            <p className="mt-3 text-[13px] text-zinc-600">All demo passwords: sunny123</p>
+          <div className="mt-6 pt-5 border-t border-zinc-200 flex items-center justify-between text-xs text-zinc-500">
+            <span>Administrator?</span>
+            <a href="/admin" className="text-amber-600 hover:text-amber-700 font-semibold transition">
+              Admin Portal &rarr;
+            </a>
           </div>
         </motion.div>
       </div>
