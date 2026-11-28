@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { useStore } from "../store/store";
 import { BRAND_GOLD } from "../types";
-import { User, Lock, ArrowRight } from "@phosphor-icons/react";
+import { User, Lock, ArrowRight, WarningCircle, Info } from "@phosphor-icons/react";
 import { motion, useReducedMotion } from "framer-motion";
 
 const CLASSIC_BURGER_IMG = "/images/classic-beef-burger-8c71a987-1795288851854.webp";
@@ -21,6 +21,35 @@ function Logo() {
       </svg>
       <span className="font-['Archivo'] font-extrabold text-lg tracking-tight">SUNNY BURGER</span>
     </div>
+  );
+}
+
+// Known Supabase Auth account status (from probing):
+// cashier1@sunnyburger.com — EXISTS but email not confirmed
+// waiter1@sunnyburger.com  — EXISTS but email not confirmed
+// chef1@sunnyburger.com    — Does NOT exist yet
+// admin@sunnyburger.com    — Does NOT exist yet
+const DEMO_ACCOUNTS = [
+  { label: "Waiter", user: "waiter1", status: "unconfirmed" as const },
+  { label: "Chef", user: "chef1", status: "missing" as const },
+  { label: "Cashier", user: "cashier1", status: "unconfirmed" as const },
+  { label: "Admin", user: "admin", status: "missing" as const },
+] as const;
+
+type DemoStatus = "unconfirmed" | "missing";
+
+function statusBadge(status: DemoStatus) {
+  if (status === "unconfirmed") {
+    return (
+      <span className="text-[10px] font-semibold text-amber-700 bg-amber-100 rounded px-1 py-0.5 ml-1 leading-none">
+        needs confirmation
+      </span>
+    );
+  }
+  return (
+    <span className="text-[10px] font-semibold text-zinc-500 bg-zinc-100 rounded px-1 py-0.5 ml-1 leading-none">
+      not created
+    </span>
   );
 }
 
@@ -48,20 +77,34 @@ export default function Login() {
     }
     setLoading(true);
     setError(null);
-    const err = await login(username.trim(), password);
-    setLoading(false);
-    if (err) {
-      setError(err);
+    try {
+      const err = await login(username.trim(), password);
+      if (err) {
+        setError(err);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Authentication failed.";
+      setError(msg);
+    } finally {
+      setLoading(false);
     }
   };
 
   const quickLogin = async (user: string) => {
     setLoading(true);
     setError(null);
-    const err = await login(user, "sunny123");
-    setLoading(false);
-    if (err) {
-      setError(err);
+    setUsername(user);
+    setPassword("sunny123");
+    try {
+      const err = await login(user, "sunny123");
+      if (err) {
+        setError(err);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Authentication failed.";
+      setError(msg);
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -104,16 +147,17 @@ export default function Login() {
 
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
-              <label htmlFor="username" className="block text-sm font-medium text-zinc-700 mb-1">Username</label>
+              <label htmlFor="username" className="block text-sm font-medium text-zinc-700 mb-1">Username or Email</label>
               <div className="relative">
                 <User className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-zinc-400" />
                 <input
                   id="username"
                   type="text"
+                  disabled={loading}
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  className="w-full pl-10 pr-4 py-3 rounded-lg border border-zinc-300 focus:ring-2 focus:ring-amber-400 focus:border-amber-400 outline-none text-zinc-900"
-                  placeholder="e.g. waiter1"
+                  className="w-full pl-10 pr-4 py-3 rounded-lg border border-zinc-300 focus:ring-2 focus:ring-amber-400 focus:border-amber-400 outline-none text-zinc-900 disabled:bg-zinc-100"
+                  placeholder="e.g. waiter1 or cashier1@sunnyburger.com"
                   autoComplete="username"
                 />
               </div>
@@ -125,9 +169,10 @@ export default function Login() {
                 <input
                   id="password"
                   type="password"
+                  disabled={loading}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className="w-full pl-10 pr-4 py-3 rounded-lg border border-zinc-300 focus:ring-2 focus:ring-amber-400 focus:border-amber-400 outline-none text-zinc-900"
+                  className="w-full pl-10 pr-4 py-3 rounded-lg border border-zinc-300 focus:ring-2 focus:ring-amber-400 focus:border-amber-400 outline-none text-zinc-900 disabled:bg-zinc-100"
                   placeholder="sunny123"
                   autoComplete="current-password"
                 />
@@ -135,7 +180,10 @@ export default function Login() {
             </div>
 
             {error && (
-              <p className="text-red-600 text-sm bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</p>
+              <div className="text-red-700 text-sm bg-red-50 border border-red-200 rounded-lg p-3 flex items-start gap-2">
+                <WarningCircle className="w-5 h-5 text-red-600 mt-0.5 shrink-0" />
+                <span className="leading-snug">{error}</span>
+              </div>
             )}
 
             <button
@@ -155,21 +203,28 @@ export default function Login() {
           {/* Quick role buttons */}
           <div className="mt-8">
             <p className="text-[13px] font-medium text-zinc-500 uppercase tracking-wide mb-3">Quick Demo Access</p>
+
+            {/* Setup notice */}
+            <div className="mb-3 flex items-start gap-2 text-[12px] text-blue-700 bg-blue-50 border border-blue-200 rounded-lg p-3">
+              <Info className="w-4 h-4 text-blue-500 mt-0.5 shrink-0" />
+              <span className="leading-snug">
+                <strong>Admin setup required.</strong> Go to{" "}
+                <span className="font-mono text-[11px] bg-blue-100 px-1 rounded">Supabase → Authentication → Users</span>{" "}
+                to confirm existing accounts and create missing ones. All passwords: <code className="font-mono bg-blue-100 px-1 rounded">sunny123</code>
+              </span>
+            </div>
+
             <div className="grid grid-cols-2 gap-2">
-              {[
-                { label: "Waiter", user: "waiter1" },
-                { label: "Chef", user: "chef1" },
-                { label: "Cashier", user: "cashier1" },
-                { label: "Admin", user: "admin" },
-              ].map((r) => (
+              {DEMO_ACCOUNTS.map((r) => (
                 <button
                   key={r.user}
                   type="button"
                   disabled={loading}
                   onClick={() => quickLogin(r.user)}
-                  className="py-2.5 px-3 rounded-lg border border-zinc-200 bg-white text-sm font-medium text-zinc-700 hover:border-amber-400 hover:bg-amber-50 transition disabled:opacity-50 cursor-pointer"
+                  className="py-2.5 px-3 rounded-lg border border-zinc-200 bg-white text-sm font-medium text-zinc-700 hover:border-amber-400 hover:bg-amber-50 transition disabled:opacity-50 cursor-pointer text-left"
                 >
-                  Enter as {r.label}
+                  <span>Enter as {r.label}</span>
+                  {statusBadge(r.status)}
                 </button>
               ))}
             </div>

@@ -29,7 +29,7 @@ export type PaymentMethodDb = "cash" | "telebirr" | "cbe_birr";
 
 export type TableStatus = "available" | "occupied" | "reserved" | "maintenance";
 
-export type BillRequestStatus = "pending" | "approved" | "rejected";
+export type BillRequestStatus = "pending" | "requested" | "approved" | "rejected";
 
 export type BillStatusDb = "issued" | "partially_paid" | "paid" | "cancelled";
 
@@ -47,6 +47,18 @@ export interface ProfileDb {
   updated_at?: string;
 }
 
+export type DbProfile = {
+  id: string;
+  full_name: string;
+  email?: string;
+  phone?: string;
+  role: "waiter" | "chef" | "cashier" | "admin";
+  avatar_url?: string;
+  is_active?: boolean;
+  created_at?: string;
+  updated_at?: string;
+};
+
 // ─── 2. restaurant_tables ───
 export interface RestaurantTableDb {
   id: number;
@@ -57,6 +69,16 @@ export interface RestaurantTableDb {
   is_active: boolean;
   created_at?: string;
 }
+
+export type DbRestaurantTable = {
+  id: string | number;
+  table_number: string;
+  capacity?: number;
+  status?: "available" | "occupied" | "reserved";
+  location?: string;
+  is_active?: boolean;
+  created_at?: string;
+};
 
 // ─── 3. menu_categories ───
 export interface MenuCategoryDb {
@@ -85,6 +107,19 @@ export interface MenuItemDb {
   category?: MenuCategoryDb;
 }
 
+export type DbMenuItem = {
+  id: string | number;
+  category_id?: string | number | null;
+  name: string;
+  description?: string;
+  image_url?: string;
+  price: number;
+  is_available?: boolean;
+  created_by?: string;
+  created_at?: string;
+  updated_at?: string;
+};
+
 // ─── 5. orders ───
 export interface OrderDb {
   id: number;
@@ -111,6 +146,32 @@ export interface OrderDb {
   bills?: BillDb[];
 }
 
+export type DbOrder = {
+  id: string | number;
+  order_number?: string;
+  table_id?: string | number | null;
+  waiter_id?: string | null;
+  order_type?: "dine_in" | "takeaway";
+  order_status?: string;
+  status?: string;
+  payment_status?: string;
+  notes?: string;
+  special_instructions?: string;
+  subtotal?: number;
+  discount_amount?: number;
+  tax_amount?: number;
+  service_charge?: number;
+  total_amount?: number;
+  total?: number;
+  submitted_at?: string;
+  served_at?: string;
+  completed_at?: string;
+  cancelled_at?: string;
+  cancellation_reason?: string;
+  created_at?: string;
+  updated_at?: string;
+};
+
 // ─── 6. order_items ───
 export interface OrderItemDb {
   id: number;
@@ -125,6 +186,19 @@ export interface OrderItemDb {
   // Joined relation
   menu_item?: MenuItemDb;
 }
+
+export type DbOrderItem = {
+  id: string | number;
+  order_id: string | number;
+  menu_item_id?: string | number | null;
+  item_name: string;
+  quantity: number;
+  unit_price: number;
+  subtotal?: number;
+  line_total?: number;
+  special_instructions?: string;
+  created_at?: string;
+};
 
 // ─── 7. order_status_history ───
 export interface OrderStatusHistoryDb {
@@ -149,6 +223,23 @@ export interface BillRequestDb {
   requested_at: string;
   reviewed_at?: string;
 }
+
+export type DbBillRequest = {
+  id: string | number;
+  order_id: string | number;
+  requested_by?: string | null;
+  reviewed_by?: string | null;
+  status: "pending" | "requested" | "approved" | "rejected";
+  subtotal?: number;
+  discount_amount?: number;
+  tax_amount?: number;
+  service_charge?: number;
+  total_amount?: number;
+  request_note?: string;
+  rejection_reason?: string;
+  requested_at?: string;
+  reviewed_at?: string;
+};
 
 // ─── 9. bills ───
 export interface BillDb {
@@ -178,6 +269,18 @@ export interface BillItemDb {
   line_total: number;
 }
 
+export type DbBillItem = {
+  id: string | number;
+  bill_request_id?: string | number;
+  bill_id?: string | number;
+  menu_item_id?: string | number;
+  item_name: string;
+  quantity: number;
+  unit_price: number;
+  subtotal?: number;
+  line_total?: number;
+};
+
 // ─── 11. payments ───
 export interface PaymentDb {
   id: number;
@@ -193,6 +296,24 @@ export interface PaymentDb {
   verified_at?: string;
   created_at: string;
 }
+
+export type DbPayment = {
+  id: string | number;
+  order_id?: string | number;
+  bill_id?: string | number;
+  bill_request_id?: string | number;
+  cashier_id?: string;
+  payment_method: "cash" | "telebirr" | "cbe_birr";
+  amount: number;
+  transaction_reference?: string;
+  status: "pending" | "awaiting_verification" | "verified" | "rejected" | "refunded";
+  amount_received?: number;
+  change_amount?: number;
+  verified_by?: string;
+  verified_at?: string;
+  rejection_reason?: string;
+  created_at?: string;
+};
 
 // ─── 12. notifications ───
 export interface NotificationDb {
@@ -335,4 +456,3 @@ export interface AddItemPayload {
   quantity: number;
   specialInstructions?: string;
 }
-

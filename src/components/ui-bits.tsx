@@ -56,34 +56,78 @@ export function BillBadge({ status }: { status: BillStatus }) {
 }
 
 // ─── Metric Card ───
-export function MetricCard({ label, value, accent }: { label: string; value: ReactNode; accent?: string }) {
+export function MetricCard({
+  label,
+  value,
+  accent,
+  sub,
+  icon,
+}: {
+  label: string;
+  value: ReactNode;
+  accent?: string;
+  sub?: ReactNode;
+  icon?: ReactNode;
+}) {
   const reduce = useReducedMotion();
   return (
     <motion.div
       whileHover={reduce ? undefined : { y: -4 }}
       className="bg-white rounded-xl border border-zinc-200 p-4 shadow-sm"
     >
-      <p className="text-[13px] font-medium text-zinc-500 uppercase tracking-wide">{label}</p>
+      <div className="flex items-center justify-between">
+        <p className="text-[13px] font-medium text-zinc-500 uppercase tracking-wide">{label}</p>
+        {icon}
+      </div>
       <p className={`mt-1 text-2xl font-bold ${accent || "text-zinc-900"}`}>{value}</p>
+      {sub && <p className="text-xs text-zinc-400 mt-0.5">{sub}</p>}
     </motion.div>
   );
 }
 
 // ─── Empty State ───
-export function EmptyState({ icon, message }: { icon?: ReactNode; message: string }) {
+export function EmptyState({
+  icon,
+  message,
+  title,
+  description,
+}: {
+  icon?: ReactNode;
+  message?: string;
+  title?: string;
+  description?: string;
+}) {
   return (
     <div className="flex flex-col items-center justify-center py-12 text-zinc-400">
       {icon || <Warning className="w-8 h-8 mb-2" />}
-      <p className="text-sm">{message}</p>
+      <p className="text-sm font-semibold text-zinc-700">{title || message}</p>
+      {description && <p className="text-xs text-zinc-400 mt-1 max-w-sm text-center">{description}</p>}
     </div>
   );
 }
 
 // ─── Section Title ───
-export function SectionTitle({ children, action }: { children: ReactNode; action?: ReactNode }) {
+export function SectionTitle({
+  children,
+  action,
+  title,
+  badge,
+}: {
+  children?: ReactNode;
+  action?: ReactNode;
+  title?: ReactNode;
+  badge?: ReactNode;
+}) {
   return (
     <div className="flex items-center justify-between mb-4">
-      <h2 className="text-lg font-bold text-zinc-900 font-['Archivo']">{children}</h2>
+      <div className="flex items-center gap-2">
+        <h2 className="text-lg font-bold text-zinc-900 font-['Archivo']">{title || children}</h2>
+        {badge && (
+          <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-orange-100 text-orange-800">
+            {badge}
+          </span>
+        )}
+      </div>
       {action}
     </div>
   );
@@ -112,6 +156,6 @@ export function Modal({ open, onClose, title, children }: { open: boolean; onClo
 }
 
 // ─── Loading Spinner ───
-export function Spinner() {
-  return <CircleNotch className="w-5 h-5 animate-spin text-zinc-400" />;
+export function Spinner({ className }: { className?: string } = {}) {
+  return <CircleNotch className={className || "w-5 h-5 animate-spin text-zinc-400"} />;
 }
