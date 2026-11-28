@@ -94,12 +94,16 @@ export default function Cashier({ onPay }: CashierProps) {
     };
   }, [loadQueue]);
 
-  // ─── Metrics Calculations (Strictly from real fetched Supabase data) ───
+  // ─── Metrics Calculations (Strictly from Real fetched Supabase data) ───
   const allOrders = orders;
-  const pendingOrders = allOrders.filter((o) => o.payment.status !== "paid" && o.status !== "cancelled");
+  const pendingOrders = allOrders.filter(
+    (o) => o.payment.status !== "paid" && o.status !== "cancelled"
+  );
   const pendingBillRequests = billRequests.filter((b) => b.status === "pending" || b.status === "requested");
   const unpaidServed = allOrders.filter((o) => o.status === "served" && o.payment.status === "pending");
-  const inKitchen = allOrders.filter((o) => ["placed", "accepted", "preparing", "ready"].includes(o.status));
+  const inKitchen = allOrders.filter((o) =>
+    ["placed", "accepted", "preparing", "ready"].includes(o.status)
+  );
   const paid = allOrders.filter((o) => o.payment.status === "paid");
 
   const todayRevenue = paid
@@ -423,7 +427,7 @@ export default function Cashier({ onPay }: CashierProps) {
         <div className="space-y-3 mb-6">
           <AnimatePresence>
             {filteredOrders.map((order) => {
-              const canPay = order.status === "served" || order.bill.status === "approved" || order.payment.status !== "paid";
+              const canPay = order.status !== "cancelled" && order.payment.status !== "paid";
 
               return (
                 <motion.div

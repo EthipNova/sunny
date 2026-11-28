@@ -24,11 +24,6 @@ function Logo() {
   );
 }
 
-// Known Supabase Auth account status (from probing):
-// cashier1@sunnyburger.com — EXISTS but email not confirmed
-// waiter1@sunnyburger.com  — EXISTS but email not confirmed
-// chef1@sunnyburger.com    — Does NOT exist yet
-// admin@sunnyburger.com    — Does NOT exist yet
 const DEMO_ACCOUNTS = [
   { label: "Waiter", user: "waiter1", status: "unconfirmed" as const },
   { label: "Chef", user: "chef1", status: "missing" as const },
@@ -62,7 +57,6 @@ export default function Login() {
   const [loading, setLoading] = useState(false);
   const reduce = useReducedMotion();
 
-  // If already authenticated, redirect to appropriate role dashboard
   useEffect(() => {
     if (session) {
       navigate(`/${session.role}`, { replace: true });
@@ -110,7 +104,6 @@ export default function Login() {
 
   return (
     <div className="min-h-screen flex">
-      {/* Left brand panel */}
       <div className="hidden lg:flex flex-col w-1/2 bg-zinc-900 text-white p-10 relative overflow-hidden">
         <img
           src={CLASSIC_BURGER_IMG}
@@ -130,7 +123,6 @@ export default function Login() {
         </div>
       </div>
 
-      {/* Right form panel */}
       <div className="flex-1 flex items-center justify-center p-6 sm:p-10 bg-zinc-50">
         <motion.div
           initial={reduce ? undefined : { opacity: 0, y: 20 }}
@@ -200,11 +192,9 @@ export default function Login() {
             </button>
           </form>
 
-          {/* Quick role buttons */}
           <div className="mt-8">
             <p className="text-[13px] font-medium text-zinc-500 uppercase tracking-wide mb-3">Quick Demo Access</p>
 
-            {/* Setup notice */}
             <div className="mb-3 flex items-start gap-2 text-[12px] text-blue-700 bg-blue-50 border border-blue-200 rounded-lg p-3">
               <Info className="w-4 h-4 text-blue-500 mt-0.5 shrink-0" />
               <span className="leading-snug">

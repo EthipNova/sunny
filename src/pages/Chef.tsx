@@ -1,193 +1,291 @@
-import { useState, useEffect, useRef, useCallback } from "react";
-import { useStore } from "../store/store";
-import { elapsedMins, type Order } from "../types";
-import { motion, useReducedMotion, AnimatePresence } from "framer-motion";
-import { Check, Play, Flame, Bell, BellSlash } from "@phosphor-icons/react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { ArrowsClockwise, Bell, BellSlash, Check, Flame, Play, WarningCircle } from "@phosphor-icons/react";
 import { toast } from "sonner";
+import {
+  fetchChefQueue,
+  subscribeChefQueue,
+  updateChefOrderStatus,
+  type ChefOrder,
+  type ChefOrderStatus,
+} from "../services/chefService";
 
-function elapsedColor(mins: number): string {
-  if (mins < 10) return "text-green-400";
-  if (mins < 20) return "text-amber-400";
+const columns: { label: string; statuses: ChefOrderStatus[] }[] = [
+  { label: "NEW", statuses: ["placed"] },
+  { label: "ACCEPTED", statuses: ["accepted"] },
+  { label: "PREPARING", statuses: ["preparing"] },
+  { label: "READY", statuses: ["ready"] },
+];
+
+function elapsedMinutes(createdAt: string): number {
+  return Math.max(0, Math.floor((Date.now() - new Date(createdAt).getTime()) / 60000));
+}
+
+function elapsedColor(minutes: number): string {
+  if (minutes < 10) return "text-green-400";
+  if (minutes < 20) return "text-amber-400";
   return "text-red-400";
 }
 
-function elapsedBg(mins: number): string {
-  if (mins < 10) return "border-green-500/30";
-  if (mins < 20) return "border-amber-500/30";
+function elapsedBorder(minutes: number): string {
+  if (minutes < 10) return "border-green-500/30";
+  if (minutes < 20) return "border-amber-500/30";
   return "border-red-500/40";
 }
 
+function nextStatus(status: ChefOrderStatus): ChefOrderStatus | null {
+  switch (status) {
+    case "placed":
+      return "accepted";
+    case "accepted":
+      return "preparing";
+    case "preparing":
+      return "ready";
+    default:
+      return null;
+  }
+}
+
+function actionLabel(status: ChefOrderStatus): string {
+  switch (status) {
+    case "placed":
+      return "ACCEPT";
+    case "accepted":
+      return "START PREPARING";
+    case "preparing":
+      return "MARK READY";
+    default:
+      return "";
+  }
+}
+
 export default function Chef() {
-  const { state, dispatch } = useStore();
   const reduce = useReducedMotion();
+  const [orders, setOrders] = useState<ChefOrder[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [updatingOrderId, setUpdatingOrderId] = useState<number | null>(null);
   const [muted, setMuted] = useState(false);
   const [, setTick] = useState(0);
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const prevOrderCount = useRef(state.orders.filter((o) => o.status === "placed").length);
+  const audioContext = useRef<AudioContext | null>(null);
+  const previousNewCount = useRef<number | null>(null);
 
-  // Live elapsed timer
-  useEffect(() => {
-    const interval = setInterval(() => setTick((t) => t + 1), 30000);
-    return () => clearInterval(interval);
-  }, []);
-
-  // Auto-mark received (accept order) on mount
-  useEffect(() => {
-    state.orders
-      .filter((o) => o.status === "placed")
-      .forEach((o) => dispatch({ type: "MARK_RECEIVED", orderId: o.id }));
-  }, []);
-
-  // Beep on new arrival
-  const beep = useCallback(() => {
-    if (muted) return;
+  const loadQueue = useCallback(async () => {
+    setError(null);
     try {
-      if (!audioCtxRef.current) audioCtxRef.current = new AudioContext();
-      const ctx = audioCtxRef.current;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.frequency.value = 880;
-      gain.gain.value = 0.1;
-      osc.start();
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.3);
-      osc.stop(ctx.currentTime + 0.3);
-    } catch { /* ignore */ }
+      const queue = await fetchChefQueue();
+      const newCount = queue.filter((order) => order.order_status === "placed").length;
+      if (previousNewCount.current !== null && newCount > previousNewCount.current) {
+        toast.info("New order arrived!");
+        if (!muted) {
+          try {
+            if (!audioContext.current) audioContext.current = new AudioContext();
+            const context = audioContext.current;
+            const oscillator = context.createOscillator();
+            const gain = context.createGain();
+            oscillator.connect(gain);
+            gain.connect(context.destination);
+            oscillator.frequency.value = 880;
+            gain.gain.value = 0.1;
+            oscillator.start();
+            gain.gain.exponentialRampToValueAtTime(0.001, context.currentTime + 0.3);
+            oscillator.stop(context.currentTime + 0.3);
+          } catch {
+            // Audio may be unavailable or blocked by the browser.
+          }
+        }
+      }
+      previousNewCount.current = newCount;
+      setOrders(queue);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Failed to fetch the Chef queue.";
+      setError(message);
+    } finally {
+      setLoading(false);
+    }
   }, [muted]);
 
   useEffect(() => {
-    const newPlaced = state.orders.filter((o) => o.status === "placed").length;
-    if (newPlaced > prevOrderCount.current) {
-      beep();
-      toast.info("New order received!");
+    void loadQueue();
+    const unsubscribe = subscribeChefQueue(
+      () => {
+        void loadQueue();
+      },
+      (message) => setError(message)
+    );
+    const timer = window.setInterval(() => setTick((tick) => tick + 1), 30000);
+
+    return () => {
+      unsubscribe();
+      window.clearInterval(timer);
+    };
+  }, [loadQueue]);
+
+  const handleStatusChange = async (order: ChefOrder) => {
+    const targetStatus = nextStatus(order.order_status);
+    if (!targetStatus) return;
+
+    setUpdatingOrderId(order.id);
+    setActionError(null);
+    try {
+      await updateChefOrderStatus(order.id, order.order_status, targetStatus);
+      await loadQueue();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Failed to update order status.";
+      setActionError(message);
+      toast.error(message);
+    } finally {
+      setUpdatingOrderId(null);
     }
-    prevOrderCount.current = newPlaced;
-  }, [state.orders.filter((o) => o.status === "placed").length]);
-
-  const columns: { label: string; statuses: string[] }[] = [
-    { label: "NEW", statuses: ["placed"] },
-    { label: "ACCEPTED", statuses: ["accepted"] },
-    { label: "PREPARING", statuses: ["preparing"] },
-    { label: "READY", statuses: ["ready"] },
-  ];
-
-  const getOrdersForCol = (statuses: string[]) =>
-    state.orders.filter((o) => statuses.includes(o.status)).sort((a, b) => a.createdAt - b.createdAt);
-
-  const accept = (orderId: string) => dispatch({ type: "SET_STATUS", orderId, status: "accepted" });
-  const prepare = (orderId: string) => dispatch({ type: "SET_STATUS", orderId, status: "preparing" });
-  const ready = (orderId: string) => dispatch({ type: "SET_STATUS", orderId, status: "ready" });
+  };
 
   return (
-    <div className="min-h-screen bg-zinc-950 -m-5 sm:-m-8 p-5 sm:p-8">
-      <div className="flex items-center justify-between mb-6">
+    <div className="min-h-screen bg-zinc-950 -m-5 p-5 sm:-m-8 sm:p-8">
+      <div className="mb-6 flex items-center justify-between gap-4">
         <h1 className="font-['Archivo'] text-2xl font-bold text-white">Kitchen Display</h1>
-        <button
-          onClick={() => setMuted(!muted)}
-          className="flex items-center gap-2 px-3 py-2 rounded-lg bg-zinc-800 text-zinc-300 hover:bg-zinc-700 transition text-sm"
-        >
-          {muted ? <BellSlash className="w-4 h-4" /> : <Bell className="w-4 h-4" />}
-          {muted ? "Muted" : "Sound On"}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void loadQueue()}
+            disabled={loading}
+            className="flex items-center gap-2 rounded-lg bg-zinc-800 px-3 py-2 text-sm text-zinc-300 transition hover:bg-zinc-700 disabled:opacity-50"
+          >
+            <ArrowsClockwise className="h-4 w-4" /> Refresh
+          </button>
+          <button
+            type="button"
+            onClick={() => setMuted((value) => !value)}
+            className="flex items-center gap-2 rounded-lg bg-zinc-800 px-3 py-2 text-sm text-zinc-300 transition hover:bg-zinc-700"
+          >
+            {muted ? <BellSlash className="h-4 w-4" /> : <Bell className="h-4 w-4" />}
+            {muted ? "Muted" : "Sound On"}
+          </button>
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-        {columns.map((col) => {
-          const orders = getOrdersForCol(col.statuses);
-          return (
-            <div key={col.label} className="flex flex-col">
-              <div className="flex items-center justify-between mb-3">
-                <h2 className="text-[13px] font-bold uppercase tracking-wider text-zinc-400">{col.label}</h2>
-                <span className="text-[13px] bg-zinc-800 text-zinc-300 px-2 py-0.5 rounded-full font-bold">{orders.length}</span>
-              </div>
-              <div className="space-y-3 flex-1">
-                <AnimatePresence>
-                  {orders.map((order) => (
-                    <OrderCard key={order.id} order={order} reduce={!!reduce} onAccept={accept} onPrepare={prepare} onReady={ready} colLabel={col.label} />
-                  ))}
-                </AnimatePresence>
-                {orders.length === 0 && (
-                  <div className="border border-dashed border-zinc-800 rounded-xl p-6 text-center text-zinc-600 text-sm">
-                    No orders
-                  </div>
-                )}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
-function OrderCard({ order, reduce, onAccept, onPrepare, onReady, colLabel }: {
-  order: Order;
-  reduce: boolean;
-  onAccept: (id: string) => void;
-  onPrepare: (id: string) => void;
-  onReady: (id: string) => void;
-  colLabel: string;
-}) {
-  const mins = elapsedMins(order.createdAt);
-  const isReady = colLabel === "READY";
-
-  return (
-    <motion.div
-      initial={reduce ? undefined : { opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={reduce ? undefined : { opacity: 0, scale: 0.95 }}
-      className={`rounded-xl border bg-zinc-900 p-4 ${isReady ? "border-green-500/50 shadow-lg shadow-green-500/10" : elapsedBg(mins)}`}
-    >
-      <div className="flex items-center justify-between mb-2">
-        <span className="font-bold text-white text-lg">{order.id}</span>
-        <span className={`text-sm font-mono ${elapsedColor(mins)}`}>{mins}m</span>
-      </div>
-      <p className="text-zinc-400 text-sm mb-1">Table {order.table} &middot; {order.waiterName}</p>
-      <div className="space-y-1 mb-3">
-        {order.items.map((item, idx) => (
-          <p key={idx} className="text-white text-base font-medium">
-            <span className="text-amber-400 font-bold">{item.qty}x</span> {item.name}
-          </p>
-        ))}
-      </div>
-      {order.notes && (
-        <p className="text-amber-300 text-sm italic mb-3 bg-amber-900/20 px-2 py-1 rounded">
-          {order.notes}
-        </p>
-      )}
-
-      {/* Action Buttons */}
-      {colLabel === "NEW" && (
-        <button
-          onClick={() => onAccept(order.id)}
-          className="w-full py-4 rounded-lg font-bold text-zinc-900 flex items-center justify-center gap-2 transition hover:opacity-90"
-          style={{ backgroundColor: "#FFC42E" }}
-        >
-          <Check className="w-5 h-5" /> ACCEPT
-        </button>
-      )}
-      {colLabel === "ACCEPTED" && (
-        <button
-          onClick={() => onPrepare(order.id)}
-          className="w-full py-4 rounded-lg font-bold text-white bg-orange-600 flex items-center justify-center gap-2 transition hover:bg-orange-500"
-        >
-          <Flame className="w-5 h-5" /> START PREPARING
-        </button>
-      )}
-      {colLabel === "PREPARING" && (
-        <button
-          onClick={() => onReady(order.id)}
-          className="w-full py-4 rounded-lg font-bold text-zinc-900 bg-green-400 flex items-center justify-center gap-2 transition hover:bg-green-300"
-        >
-          <Play className="w-5 h-5" /> MARK READY
-        </button>
-      )}
-      {isReady && (
-        <div className="w-full py-3 rounded-lg font-bold text-green-400 bg-green-900/30 text-center text-sm">
-          Waiting for waiter pickup
+      {actionError && (
+        <div role="alert" className="mb-4 flex items-start gap-2 rounded-lg border border-red-800 bg-red-950/60 p-3 text-sm text-red-200">
+          <WarningCircle className="mt-0.5 h-5 w-5 shrink-0" />
+          <span>{actionError}</span>
         </div>
       )}
-    </motion.div>
+
+      {error && (
+        <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-800 bg-red-950/60 p-3 text-sm text-red-200">
+          <span className="flex items-start gap-2">
+            <WarningCircle className="mt-0.5 h-5 w-5 shrink-0" />
+            {error}
+          </span>
+          <button
+            type="button"
+            onClick={() => void loadQueue()}
+            className="rounded-md border border-red-700 px-3 py-1.5 font-semibold hover:bg-red-900"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {loading ? (
+        <div className="py-12 text-center text-zinc-400">Loading kitchen orders...</div>
+      ) : error && orders.length === 0 ? null : orders.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-zinc-800 p-8 text-center text-zinc-400">
+          No active kitchen orders.
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-5">
+          {columns.map((column) => {
+            const columnOrders = orders
+              .filter((order) => column.statuses.includes(order.order_status))
+              .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
+
+            return (
+              <section key={column.label} className="flex min-w-0 flex-col">
+                <div className="mb-3 flex items-center justify-between">
+                  <h2 className="text-[13px] font-bold uppercase tracking-wider text-zinc-400">{column.label}</h2>
+                  <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[13px] font-bold text-zinc-300">
+                    {columnOrders.length}
+                  </span>
+                </div>
+                <div className="flex-1 space-y-3">
+                  <AnimatePresence>
+                    {columnOrders.map((order) => (
+                      <motion.article
+                        key={order.id}
+                        initial={reduce ? undefined : { opacity: 0, y: 10 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={reduce ? undefined : { opacity: 0, scale: 0.95 }}
+                        className={`rounded-xl border bg-zinc-900 p-4 ${
+                          order.order_status === "ready" ? "border-green-500/50 shadow-lg shadow-green-500/10" : elapsedBorder(elapsedMinutes(order.created_at))
+                        }`}
+                      >
+                        <div className="mb-2 flex items-center justify-between">
+                          <span className="break-all text-lg font-bold text-white">{order.order_number || `Order ${order.id}`}</span>
+                          <span className={`ml-2 shrink-0 font-mono text-sm ${elapsedColor(elapsedMinutes(order.created_at))}`}>
+                            {elapsedMinutes(order.created_at)}m
+                          </span>
+                        </div>
+                        <p className="mb-3 text-sm text-zinc-400">
+                          {order.order_type === "takeaway"
+                            ? "Takeaway"
+                            : order.table_id === null
+                              ? "Dine-in"
+                              : `Table ref ${order.table_id}`}
+                        </p>
+                        <div className="mb-3 space-y-2">
+                          {(order.order_items ?? []).length === 0 ? (
+                            <p className="text-sm italic text-zinc-500">No items recorded for this order.</p>
+                          ) : (order.order_items ?? []).map((item) => (
+                            <div key={item.id} className="text-base font-medium text-white">
+                              <span className="font-bold text-amber-400">{item.quantity}x</span> {item.item_name}
+                              {item.special_instructions && (
+                                <p className="mt-0.5 text-sm italic text-amber-300">{item.special_instructions}</p>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                        {order.notes && (
+                          <p className="mb-3 rounded bg-amber-900/20 px-2 py-1 text-sm italic text-amber-300">{order.notes}</p>
+                        )}
+                        {order.order_status === "ready" ? (
+                          <div className="w-full rounded-lg bg-green-900/30 py-3 text-center text-sm font-bold text-green-400">
+                            Waiting for waiter pickup
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void handleStatusChange(order)}
+                            disabled={updatingOrderId === order.id}
+                            className={`flex w-full items-center justify-center gap-2 rounded-lg py-3 font-bold transition disabled:cursor-wait disabled:opacity-60 ${
+                              order.order_status === "placed"
+                                ? "text-zinc-900 hover:opacity-90"
+                                : order.order_status === "accepted"
+                                  ? "bg-orange-600 text-white hover:bg-orange-500"
+                                  : "bg-green-400 text-zinc-900 hover:bg-green-300"
+                            }`}
+                            style={order.order_status === "placed" ? { backgroundColor: "#FFC42E" } : undefined}
+                          >
+                            {order.order_status === "placed" ? <Check className="h-5 w-5" /> : null}
+                            {order.order_status === "accepted" ? <Flame className="h-5 w-5" /> : null}
+                            {order.order_status === "preparing" ? <Play className="h-5 w-5" /> : null}
+                            {updatingOrderId === order.id ? "UPDATING..." : actionLabel(order.order_status)}
+                          </button>
+                        )}
+                      </motion.article>
+                    ))}
+                  </AnimatePresence>
+                  {columnOrders.length === 0 && (
+                    <div className="rounded-xl border border-dashed border-zinc-800 p-6 text-center text-sm text-zinc-600">
+                      No orders
+                    </div>
+                  )}
+                </div>
+              </section>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 }
