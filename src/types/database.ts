@@ -228,6 +228,8 @@ export interface PaymentProofDb {
   payment_id: number;
   file_url: string;
   file_name?: string;
+  file_type: string;
+  uploaded_by: string;
   uploaded_at: string;
 }
 

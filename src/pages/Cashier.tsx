@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
-import { fmtETB, elapsed, type Order } from "../types";
+import { fmtETB, elapsed, type Order, type PaymentMethod } from "../types";
 import {
   MetricCard,
   SectionTitle,
@@ -30,6 +30,10 @@ import {
   subscribeCashierLiveQueue,
   approveBillRequest,
   rejectBillRequest,
+  recordPayment,
+  verifyPayment,
+  uploadPaymentProof,
+  getSignedPaymentProofUrl,
   type EnrichedOrder,
 } from "../services/cashierService";
 import type { DbBillRequest } from "../types/database";
@@ -52,6 +56,23 @@ export default function Cashier({ onPay }: CashierProps) {
   const [authInfo, setAuthInfo] = useState<{ isAuthenticated: boolean; userEmail?: string }>({
     isAuthenticated: false,
   });
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [paymentOrderId, setPaymentOrderId] = useState<string | null>(null);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cash");
+  const [cashReceived, setCashReceived] = useState("");
+  const [transactionReference, setTransactionReference] = useState("");
+  const [receiptFile, setReceiptFile] = useState<File | null>(null);
+  const [signedProofUrls, setSignedProofUrls] = useState<Record<string, string>>({});
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+
+  void onPay;
+
+  const paymentBalance = (order: EnrichedOrder) => Math.max(
+    0,
+    Number(order.billRecord?.total_amount ?? order.totalAmount) - order.payments
+      .filter((payment) => payment.status === "verified")
+      .reduce((sum, payment) => sum + Number(payment.amount), 0)
+  );
 
   // Search and filter tab state
   const [searchQuery, setSearchQuery] = useState("");
@@ -69,7 +90,7 @@ export default function Cashier({ onPay }: CashierProps) {
       setBillRequests(data.billRequests);
       setAuthInfo(data.authStatus);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Failed to load live data from Supabase.";
+      const msg = err instanceof Error ? err.message : "Failed to load live data from Supabase [UNKNOWN]";
       setError(msg);
       if (!isSilent) {
         toast.error("Database connection issue: " + msg);
@@ -100,7 +121,7 @@ export default function Cashier({ onPay }: CashierProps) {
     (o) => o.payment.status !== "paid" && o.status !== "cancelled"
   );
   const pendingBillRequests = billRequests.filter((b) => b.status === "pending" || b.status === "requested");
-  const unpaidServed = allOrders.filter((o) => o.status === "served" && o.payment.status === "pending");
+  const unpaidServed = allOrders.filter((o) => o.status === "served" && o.payment.status !== "paid");
   const inKitchen = allOrders.filter((o) =>
     ["placed", "accepted", "preparing", "ready"].includes(o.status)
   );
@@ -110,14 +131,14 @@ export default function Cashier({ onPay }: CashierProps) {
     .filter((o) => o.payment.paidAt && o.payment.paidAt > Date.now() - 86400000)
     .reduce((s, o) => s + o.total, 0);
 
-  const unpaidTotal = unpaidServed.reduce((s, o) => s + o.total, 0);
+  const unpaidTotal = unpaidServed.reduce((s, o) => s + paymentBalance(o), 0);
 
   // ─── Filter & Search Logic ───
   const filteredOrders = useMemo(() => {
     return allOrders.filter((order) => {
       // 1. Tab filter
       if (activeTab === "all_active" && (order.payment.status === "paid" || order.status === "cancelled")) return false;
-      if (activeTab === "awaiting_payment" && (order.status !== "served" || order.payment.status !== "pending")) return false;
+      if (activeTab === "awaiting_payment" && (order.status !== "served" || order.payment.status === "paid")) return false;
       if (activeTab === "bill_requests" && order.bill.status !== "requested") return false;
       if (activeTab === "in_kitchen" && !["placed", "accepted", "preparing", "ready"].includes(order.status)) return false;
       if (activeTab === "completed" && order.payment.status !== "paid") return false;
@@ -138,26 +159,137 @@ export default function Cashier({ onPay }: CashierProps) {
 
   // ─── Bill Request Actions ───
   const handleApproveBill = async (billId: string | number, orderNum: string) => {
+    setBusyAction(`bill-${billId}`);
     try {
       await approveBillRequest(billId);
       toast.success(`Bill approved for order ${orderNum}`);
       await loadQueue(true);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Failed to approve bill";
+      const msg = err instanceof Error ? err.message : "Failed to approve bill [UNKNOWN]";
       toast.error(msg);
+    } finally {
+      setBusyAction(null);
     }
   };
 
   const handleRejectBill = async (billId: string | number, orderNum: string) => {
+    setBusyAction(`bill-${billId}`);
     try {
       await rejectBillRequest(billId, "Rejected by cashier");
-      toast.error(`Bill rejected for order ${orderNum}`);
+      toast.success(`Bill rejected for order ${orderNum}`);
       await loadQueue(true);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Failed to reject bill";
+      const msg = err instanceof Error ? err.message : "Failed to reject bill [UNKNOWN]";
       toast.error(msg);
+    } finally {
+      setBusyAction(null);
     }
   };
+
+  const handleRecordPayment = async (order: EnrichedOrder) => {
+    if (paymentMethod !== "cash") {
+      if (!receiptFile) {
+        toast.error("Attach a Telebirr or CBE receipt before submitting [PROOF_REQUIRED]");
+        return;
+      }
+      if (!receiptFile.type.startsWith("image/") && receiptFile.type !== "application/pdf") {
+        toast.error("Receipt must be an image or PDF [INVALID_FILE_TYPE]");
+        return;
+      }
+      if (receiptFile.size > 5 * 1024 * 1024) {
+        toast.error("Receipt must be no larger than 5 MB [FILE_TOO_LARGE]");
+        return;
+      }
+    }
+
+    setBusyAction(`payment-${order.rawId}`);
+    try {
+      const paymentId = await recordPayment(
+        order.rawId,
+        paymentMethod,
+        paymentMethod === "cash" ? Number(cashReceived) : undefined,
+        paymentMethod === "cash" ? undefined : transactionReference
+      );
+      if (paymentMethod === "cash") {
+        toast.success(`Cash payment recorded for ${order.id}`);
+      } else {
+        toast.success(`Payment record submitted for ${order.id}`);
+        try {
+          await uploadPaymentProof(paymentId, receiptFile!);
+          toast.success(`Payment receipt attached for ${order.id}`);
+        } catch (proofError: unknown) {
+          toast.error(
+            `Payment was recorded, but receipt upload failed: ${
+              proofError instanceof Error ? proofError.message : "Unknown proof error [UNKNOWN]"
+            }`
+          );
+        }
+      }
+      setPaymentOrderId(null);
+      setCashReceived("");
+      setTransactionReference("");
+      setReceiptFile(null);
+      await loadQueue(true);
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Failed to record payment [UNKNOWN]");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleVerifyPayment = async (
+    paymentId: string | number,
+    orderNum: string,
+    approved: boolean
+  ) => {
+    setBusyAction(`verify-${paymentId}`);
+    try {
+      await verifyPayment(paymentId, approved);
+      toast.success(approved ? `Payment verified for ${orderNum}` : `Payment rejected for ${orderNum}`);
+      await loadQueue(true);
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Failed to update payment [UNKNOWN]");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleOpenPaymentProof = async (proofId: string | number, storagePath: string) => {
+    setBusyAction(`proof-${proofId}`);
+    try {
+      const signedUrl = await getSignedPaymentProofUrl(storagePath);
+      setSignedProofUrls((current) => ({ ...current, [String(proofId)]: signedUrl }));
+      toast.success("Secure receipt link created; it expires in 60 seconds.");
+    } catch (proofError: unknown) {
+      toast.error(proofError instanceof Error ? proofError.message : "Failed to open receipt [UNKNOWN]");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleReceiptSelection = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0] || null;
+    if (!file) {
+      setReceiptFile(null);
+      return;
+    }
+    if (!file.type.startsWith("image/") && file.type !== "application/pdf") {
+      event.target.value = "";
+      setReceiptFile(null);
+      toast.error("Receipt must be an image or PDF [INVALID_FILE_TYPE]");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      event.target.value = "";
+      setReceiptFile(null);
+      toast.error("Receipt must be no larger than 5 MB [FILE_TOO_LARGE]");
+      return;
+    }
+    setReceiptFile(file);
+  };
+
+  const detailsOrder = orders.find((order) => order.rawId === selectedOrderId);
+  const paymentOrder = orders.find((order) => order.rawId === paymentOrderId);
 
   return (
     <div>
@@ -306,15 +438,17 @@ export default function Cashier({ onPay }: CashierProps) {
                     <div className="flex gap-2">
                       <button
                         onClick={() => handleApproveBill(bill.id, orderId)}
-                        className="px-4 py-2 rounded-lg text-sm font-bold bg-green-600 text-white hover:bg-green-700 transition shadow-sm"
+                        disabled={busyAction === `bill-${bill.id}`}
+                        className="px-4 py-2 rounded-lg text-sm font-bold bg-green-600 text-white hover:bg-green-700 transition shadow-sm disabled:opacity-50"
                       >
-                        Approve Bill
+                        {busyAction === `bill-${bill.id}` ? "Approving..." : "Approve Bill"}
                       </button>
                       <button
                         onClick={() => handleRejectBill(bill.id, orderId)}
-                        className="px-4 py-2 rounded-lg text-sm font-medium bg-red-50 text-red-700 hover:bg-red-100 border border-red-200 transition"
+                        disabled={busyAction === `bill-${bill.id}`}
+                        className="px-4 py-2 rounded-lg text-sm font-medium bg-red-50 text-red-700 hover:bg-red-100 border border-red-200 transition disabled:opacity-50"
                       >
-                        Reject
+                        {busyAction === `bill-${bill.id}` ? "Saving..." : "Reject"}
                       </button>
                     </div>
                   </div>
@@ -422,7 +556,14 @@ export default function Cashier({ onPay }: CashierProps) {
         <div className="space-y-3 mb-6">
           <AnimatePresence>
             {filteredOrders.map((order) => {
-              const canPay = order.status !== "cancelled" && order.payment.status !== "paid";
+              const isAwaitingVerification = order.payments.some(
+                (payment) => payment.status === "awaiting_verification"
+              );
+              const canPay =
+                order.status !== "cancelled" &&
+                order.payment.status !== "paid" &&
+                order.billRecord?.status !== "cancelled" &&
+                !isAwaitingVerification;
 
               return (
                 <motion.div
@@ -482,34 +623,331 @@ export default function Cashier({ onPay }: CashierProps) {
                   <div className="flex items-center justify-between pt-2 border-t border-zinc-100">
                     <div>
                       <span className="text-xs text-zinc-400 uppercase tracking-wide block">Total Due</span>
-                      <span className="font-bold text-zinc-900 text-lg">{fmtETB(order.total)}</span>
+                      <span className="font-bold text-zinc-900 text-lg">
+                        {fmtETB(order.billRecord ? paymentBalance(order) : order.totalAmount)}
+                      </span>
                     </div>
 
                     <div className="flex gap-2">
                       {order.bill.status === "requested" && order.activeBillRequestId && (
                         <button
                           onClick={() => handleApproveBill(order.activeBillRequestId!, order.id)}
-                          className="px-3 py-1.5 rounded-lg text-xs font-bold bg-green-100 text-green-800 hover:bg-green-200 transition"
+                          disabled={busyAction === `bill-${order.activeBillRequestId}`}
+                          className="px-3 py-1.5 rounded-lg text-xs font-bold bg-green-100 text-green-800 hover:bg-green-200 transition disabled:opacity-50"
                         >
-                          Approve Bill
+                          {busyAction === `bill-${order.activeBillRequestId}` ? "Approving..." : "Approve Bill"}
                         </button>
                       )}
 
-                      {canPay && order.payment.status !== "paid" && (
+                      {order.billRecord && canPay && order.payment.status !== "paid" && (
                         <button
-                          onClick={() => onPay(order)}
+                          onClick={() => {
+                            setPaymentOrderId(order.rawId);
+                            setPaymentMethod("cash");
+                            setCashReceived("");
+                            setTransactionReference("");
+                            setReceiptFile(null);
+                          }}
                           className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-bold text-zinc-900 transition hover:opacity-90 shadow-sm"
                           style={{ backgroundColor: "#FFC42E" }}
                         >
                           <CreditCard className="w-4 h-4" /> Collect Payment
                         </button>
                       )}
+                      {isAwaitingVerification && (
+                        <span className="self-center text-xs font-medium text-amber-700">
+                          Payment awaiting verification
+                        </span>
+                      )}
+                      {order.billRecord && (
+                        <button
+                          onClick={() => setSelectedOrderId(order.rawId)}
+                          className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-zinc-100 text-zinc-700 hover:bg-zinc-200 transition"
+                        >
+                          View Bill
+                        </button>
+                      )}
+                      <button
+                        onClick={() => setSelectedOrderId(order.rawId)}
+                        className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-zinc-200 text-zinc-700 hover:bg-zinc-50 transition"
+                      >
+                        Order Details
+                      </button>
                     </div>
                   </div>
                 </motion.div>
               );
             })}
           </AnimatePresence>
+        </div>
+      )}
+      {detailsOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true">
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-5 shadow-xl">
+            <div className="mb-4 flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-xl font-bold text-zinc-900">Order Details · {detailsOrder.id}</h2>
+                <p className="mt-1 text-sm text-zinc-500">
+                  {detailsOrder.tableLabel} · Waiter: {detailsOrder.waiterName}
+                </p>
+              </div>
+              <button onClick={() => setSelectedOrderId(null)} className="rounded-lg p-2 text-zinc-500 hover:bg-zinc-100" aria-label="Close order details">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
+              <div className="rounded-lg bg-zinc-50 p-3">
+                <p className="text-xs text-zinc-500">Subtotal</p>
+                <p className="font-semibold">{fmtETB(detailsOrder.subtotal)}</p>
+              </div>
+              <div className="rounded-lg bg-zinc-50 p-3">
+                <p className="text-xs text-zinc-500">Discount</p>
+                <p className="font-semibold">{fmtETB(detailsOrder.discountAmount)}</p>
+              </div>
+              <div className="rounded-lg bg-zinc-50 p-3">
+                <p className="text-xs text-zinc-500">Tax</p>
+                <p className="font-semibold">{fmtETB(detailsOrder.taxAmount)}</p>
+              </div>
+              <div className="rounded-lg bg-zinc-50 p-3">
+                <p className="text-xs text-zinc-500">Service charge</p>
+                <p className="font-semibold">{fmtETB(detailsOrder.serviceCharge)}</p>
+              </div>
+              <div className="rounded-lg bg-zinc-50 p-3">
+                <p className="text-xs text-zinc-500">Order total</p>
+                <p className="font-semibold">{fmtETB(detailsOrder.totalAmount)}</p>
+              </div>
+            </div>
+
+            <section className="mb-5">
+              <h3 className="mb-2 font-semibold text-zinc-800">Order items</h3>
+              {detailsOrder.itemDetails.length === 0 ? (
+                <p className="rounded-lg bg-zinc-50 p-3 text-sm text-zinc-500">No order items are recorded.</p>
+              ) : (
+                <div className="divide-y rounded-lg border border-zinc-200">
+                  {detailsOrder.itemDetails.map((item, index) => (
+                    <div key={item.id || `${item.name}-${index}`} className="flex items-center justify-between gap-3 p-3 text-sm">
+                      <span>{item.name} · Qty {item.qty}</span>
+                      <span className="text-right">
+                        <span className="block text-zinc-500">Unit {fmtETB(item.price)}</span>
+                        <span className="font-medium">Line {fmtETB(item.lineTotal)}</span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {detailsOrder.billRecord && (
+              <section className="mb-5">
+                <div className="mb-2 flex items-center justify-between">
+                  <h3 className="font-semibold text-zinc-800">Bill</h3>
+                  <span className="rounded-full bg-zinc-100 px-2.5 py-1 text-xs font-semibold capitalize">
+                    {detailsOrder.billRecord.status.replace("_", " ")}
+                  </span>
+                </div>
+                <p className="mb-2 text-sm text-zinc-600">
+                  Due {fmtETB(paymentBalance(detailsOrder))}
+                </p>
+                <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  {[
+                    ["Subtotal", detailsOrder.billRecord.subtotal],
+                    ["Discount", detailsOrder.billRecord.discount_amount],
+                    ["Tax", detailsOrder.billRecord.tax_amount],
+                    ["Service charge", detailsOrder.billRecord.service_charge],
+                    ["Total", detailsOrder.billRecord.total_amount],
+                  ].map(([label, amount]) => (
+                    <div key={String(label)} className="rounded-lg bg-zinc-50 p-2.5">
+                      <p className="text-xs text-zinc-500">{label}</p>
+                      <p className="font-semibold">{fmtETB(Number(amount))}</p>
+                    </div>
+                  ))}
+                </div>
+                {detailsOrder.billItems.length === 0 ? (
+                  <p className="rounded-lg bg-zinc-50 p-3 text-sm text-zinc-500">This bill has no line items.</p>
+                ) : (
+                  <div className="divide-y rounded-lg border border-zinc-200">
+                    {detailsOrder.billItems.map((item) => (
+                      <div key={item.id} className="flex items-center justify-between gap-3 p-3 text-sm">
+                        <span>{item.item_name} · Qty {item.quantity}</span>
+                        <span className="text-right">
+                          <span className="block text-zinc-500">Unit {fmtETB(item.unit_price)}</span>
+                          <span className="font-medium">Line {fmtETB(item.line_total)}</span>
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
+
+            <section>
+              <h3 className="mb-2 font-semibold text-zinc-800">Payments</h3>
+              {detailsOrder.payments.length === 0 ? (
+                <p className="rounded-lg bg-zinc-50 p-3 text-sm text-zinc-500">No payments have been recorded.</p>
+              ) : (
+                <div className="space-y-2">
+                  {detailsOrder.payments.map((payment) => (
+                    <div key={payment.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 p-3">
+                      <div className="text-sm">
+                        <p className="font-medium capitalize">
+                          {payment.payment_method.replace("_", " ")} · {fmtETB(payment.amount)} · {payment.status.replace("_", " ")}
+                        </p>
+                        {payment.transaction_reference && (
+                          <p className="mt-0.5 text-xs text-zinc-500">Reference: {payment.transaction_reference}</p>
+                        )}
+                        {payment.proofs.map((proof) => (
+                          <div key={proof.id} className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                            <span className="text-zinc-500">{proof.file_name} ({proof.file_type})</span>
+                            <button
+                              onClick={() => handleOpenPaymentProof(proof.id, proof.file_url)}
+                              disabled={busyAction === `proof-${proof.id}`}
+                              className="font-semibold text-blue-700 underline disabled:opacity-50"
+                            >
+                              {busyAction === `proof-${proof.id}` ? "Loading secure link..." : "Create secure link"}
+                            </button>
+                            {signedProofUrls[String(proof.id)] && (
+                              <a
+                                href={signedProofUrls[String(proof.id)]}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="font-semibold text-green-700 underline"
+                              >
+                                Open receipt (60 sec)
+                              </a>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                      {payment.status === "awaiting_verification" && (
+                        <div className="flex gap-2">
+                          <button
+                            onClick={() => handleVerifyPayment(payment.id, detailsOrder.id, true)}
+                            disabled={busyAction === `verify-${payment.id}`}
+                            className="rounded-lg bg-green-600 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50"
+                          >
+                            {busyAction === `verify-${payment.id}` ? "Saving..." : "Verify"}
+                          </button>
+                          <button
+                            onClick={() => handleVerifyPayment(payment.id, detailsOrder.id, false)}
+                            disabled={busyAction === `verify-${payment.id}`}
+                            className="rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 disabled:opacity-50"
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+            <div className="mt-5 flex justify-end">
+              <button onClick={() => setSelectedOrderId(null)} className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-semibold text-white">
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {paymentOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true">
+          <div className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-xl">
+            <div className="mb-4 flex items-center justify-between">
+              <div>
+                <h2 className="text-xl font-bold text-zinc-900">Collect Payment</h2>
+                <p className="mt-1 text-sm text-zinc-500">{paymentOrder.id} · Due {fmtETB(paymentBalance(paymentOrder))}</p>
+              </div>
+              <button onClick={() => setPaymentOrderId(null)} className="rounded-lg p-2 text-zinc-500 hover:bg-zinc-100" aria-label="Close payment form">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="mb-4 grid grid-cols-3 gap-2">
+              {(["cash", "telebirr", "cbe_birr"] as PaymentMethod[]).map((method) => (
+                <button
+                  key={method}
+                  onClick={() => setPaymentMethod(method)}
+                  className={`rounded-lg border px-2 py-3 text-sm font-semibold capitalize ${
+                    paymentMethod === method ? "border-amber-400 bg-amber-50 text-zinc-900" : "border-zinc-200 text-zinc-600"
+                  }`}
+                >
+                  {method.replace("_", " ")}
+                </button>
+              ))}
+            </div>
+
+            {paymentMethod === "cash" ? (
+              <div>
+                <label htmlFor="cash-amount" className="mb-1 block text-sm font-medium text-zinc-700">Payment amount (ETB)</label>
+                <input
+                  id="cash-amount"
+                  type="number"
+                  value={paymentBalance(paymentOrder)}
+                  readOnly
+                  className="mb-3 w-full rounded-lg border border-zinc-300 bg-zinc-50 px-3 py-2 text-zinc-700"
+                />
+                <label htmlFor="cash-received" className="mb-1 block text-sm font-medium text-zinc-700">Amount received</label>
+                <input
+                  id="cash-received"
+                  type="number"
+                  min={paymentBalance(paymentOrder)}
+                  step="0.01"
+                  value={cashReceived}
+                  onChange={(event) => setCashReceived(event.target.value)}
+                  className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-zinc-900"
+                />
+                {Number(cashReceived) >= paymentBalance(paymentOrder) && (
+                  <p className="mt-2 text-sm text-green-700">
+                    Change: {fmtETB(Number(cashReceived) - paymentBalance(paymentOrder))}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div>
+                <label htmlFor="transaction-reference" className="mb-1 block text-sm font-medium text-zinc-700">Transaction reference</label>
+                <input
+                  id="transaction-reference"
+                  type="text"
+                  value={transactionReference}
+                  onChange={(event) => setTransactionReference(event.target.value)}
+                  className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-zinc-900"
+                  required
+                />
+                <label htmlFor="payment-receipt" className="mb-1 mt-4 block text-sm font-medium text-zinc-700">
+                  Receipt screenshot or PDF (max 5 MB)
+                </label>
+                <input
+                  key={receiptFile ? receiptFile.name : "empty-receipt"}
+                  id="payment-receipt"
+                  type="file"
+                  accept="image/*,application/pdf"
+                  onChange={handleReceiptSelection}
+                  className="w-full text-sm text-zinc-500 file:mr-3 file:rounded-lg file:border-0 file:bg-zinc-100 file:px-4 file:py-2 file:font-medium file:text-zinc-700"
+                  required
+                />
+                {receiptFile && (
+                  <p className="mt-2 text-xs text-zinc-600">
+                    Selected: {receiptFile.name} · {(receiptFile.size / (1024 * 1024)).toFixed(2)} MB
+                  </p>
+                )}
+              </div>
+            )}
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button onClick={() => setPaymentOrderId(null)} className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-semibold text-zinc-700">
+                Cancel
+              </button>
+              <button
+                onClick={() => handleRecordPayment(paymentOrder)}
+                disabled={busyAction === `payment-${paymentOrder.rawId}` || paymentBalance(paymentOrder) <= 0}
+                className="rounded-lg bg-amber-400 px-4 py-2 text-sm font-bold text-zinc-900 disabled:opacity-50"
+              >
+                {busyAction === `payment-${paymentOrder.rawId}` ? "Saving..." : paymentMethod === "cash" ? "Record Cash Payment" : "Submit for Verification"}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -35,11 +35,6 @@ export async function fetchChefQueue(): Promise<ChefOrder[]> {
     .in("order_status", ["placed", "accepted", "preparing", "ready"])
     .order("created_at", { ascending: true });
 
-  console.log("[CHEF-DEBUG] fetch orders", {
-    rowCount: data?.length ?? 0,
-    error: error ? { message: error.message, code: error.code } : null,
-  });
-
   if (error) {
     throw new Error(`Failed to fetch orders and order_items: ${error.message}`);
   }
