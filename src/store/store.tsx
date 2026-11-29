@@ -1,8 +1,9 @@
 import { createContext, useContext, useReducer, useState, useEffect, useCallback, type ReactNode } from "react";
-import type { AppState, Order, MenuItem, Staff, OrderStatus, Session, PaymentMethod } from "../types";
+import type { AppState, Order, Staff, OrderStatus, Session, PaymentMethod } from "../types";
 import { computeTotal } from "../types";
 import { SEED_STATE } from "../data/seed";
 import { supabase } from "../lib/supabase";
+import { verifyAdminAuthorization } from "../lib/adminAuth";
 
 // ─── Storage Keys ───
 const LS_KEY = "sunny-burger-state-v1";
@@ -21,14 +22,9 @@ type Action =
   | { type: "DECIDE_BILL"; orderId: string; approve: boolean }
   | { type: "START_PAYMENT"; orderId: string; method: PaymentMethod; received?: number; reference?: string; receiptDataUrl?: string }
   | { type: "VERIFY_PAYMENT"; orderId: string; approve: boolean }
-  | { type: "ADD_MENU"; item: MenuItem }
-  | { type: "UPDATE_MENU"; item: MenuItem }
-  | { type: "DELETE_MENU"; id: string }
-  | { type: "TOGGLE_AVAILABLE"; id: string }
   | { type: "ADD_STAFF"; staff: Staff }
   | { type: "UPDATE_STAFF"; staff: Staff }
-  | { type: "TOGGLE_ACTIVE"; id: string }
-  | { type: "RESET_DEMO" };
+  | { type: "TOGGLE_ACTIVE"; id: string };
 
 // ─── Reducer ───
 function reducer(state: AppState, action: Action): AppState {
@@ -107,7 +103,7 @@ function reducer(state: AppState, action: Action): AppState {
       return {
         ...state,
         orders: state.orders.map((o) => {
-          if (o.id !== action.orderId || o.status !== "placed") return o;
+          if (o.id !== action.orderId || o.status !== "submitted") return o;
           return { ...o, status: "accepted" as OrderStatus, statusTimes: { ...o.statusTimes, accepted: Date.now() } };
         }),
         version: v,
@@ -115,22 +111,32 @@ function reducer(state: AppState, action: Action): AppState {
     }
 
     case "REQUEST_BILL": {
+      const now = Date.now();
       return {
         ...state,
         orders: state.orders.map((o) => {
-          if (o.id !== action.orderId || o.status !== "served") return o;
-          return { ...o, bill: { status: "requested", requestedAt: Date.now() } };
+          if (o.id !== action.orderId) return o;
+          return {
+            ...o,
+            bill: { status: "requested", requestedAt: now },
+          };
         }),
         version: v,
       };
     }
 
     case "DECIDE_BILL": {
+      const now = Date.now();
       return {
         ...state,
         orders: state.orders.map((o) => {
           if (o.id !== action.orderId) return o;
-          return { ...o, bill: { ...o.bill, status: action.approve ? "approved" : "rejected", decidedAt: Date.now() } };
+          return {
+            ...o,
+            bill: action.approve
+              ? { status: "approved", approvedAt: now }
+              : { status: "rejected" },
+          };
         }),
         version: v,
       };
@@ -155,8 +161,9 @@ function reducer(state: AppState, action: Action): AppState {
           return {
             ...o,
             payment: {
-              method: action.method,
               status: "awaiting_verification",
+              method: action.method,
+              received: action.received,
               reference: action.reference,
               receiptDataUrl: action.receiptDataUrl,
             },
@@ -167,11 +174,11 @@ function reducer(state: AppState, action: Action): AppState {
     }
 
     case "VERIFY_PAYMENT": {
+      const now = Date.now();
       return {
         ...state,
         orders: state.orders.map((o) => {
           if (o.id !== action.orderId) return o;
-          const now = Date.now();
           if (action.approve) {
             return {
               ...o,
@@ -184,146 +191,194 @@ function reducer(state: AppState, action: Action): AppState {
       };
     }
 
-    case "ADD_MENU":
-      return { ...state, menu: [...state.menu, action.item], version: v };
-    case "UPDATE_MENU":
-      return { ...state, menu: state.menu.map((m) => (m.id === action.item.id ? action.item : m)), version: v };
-    case "DELETE_MENU":
-      return { ...state, menu: state.menu.filter((m) => m.id !== action.id), version: v };
-    case "TOGGLE_AVAILABLE":
-      return { ...state, menu: state.menu.map((m) => (m.id === action.id ? { ...m, available: !m.available } : m)), version: v };
-
-    case "ADD_STAFF":
+    case "ADD_STAFF": {
       return { ...state, staff: [...state.staff, action.staff], version: v };
-    case "UPDATE_STAFF":
-      return { ...state, staff: state.staff.map((s) => (s.id === action.staff.id ? action.staff : s)), version: v };
-    case "TOGGLE_ACTIVE":
-      return { ...state, staff: state.staff.map((s) => (s.id === action.id ? { ...s, active: !s.active } : s)), version: v };
+    }
 
-    case "RESET_DEMO":
-      return { ...SEED_STATE, version: v };
+    case "UPDATE_STAFF": {
+      return {
+        ...state,
+        staff: state.staff.map((s) => (s.id === action.staff.id ? action.staff : s)),
+        version: v,
+      };
+    }
+
+    case "TOGGLE_ACTIVE": {
+      return {
+        ...state,
+        staff: state.staff.map((s) =>
+          s.id === action.id ? { ...s, active: !s.active } : s
+        ),
+        version: v,
+      };
+    }
 
     default:
       return state;
   }
 }
 
-// ─── Load initial state ───
+// ─── Helpers ───
 function loadState(): AppState {
   try {
     const raw = localStorage.getItem(LS_KEY);
-    if (raw) return JSON.parse(raw);
-  } catch { /* ignore */ }
-  return SEED_STATE;
+    if (!raw) return { ...SEED_STATE, menu: [] };
+    const parsed = JSON.parse(raw);
+    if (parsed.version && parsed.orders && parsed.staff) {
+      return { ...parsed, menu: [] };
+    }
+    return { ...SEED_STATE, menu: [] };
+  } catch {
+    return { ...SEED_STATE, menu: [] };
+  }
 }
 
-// ─── Context ───
-interface StoreCtx {
-  state: AppState;
-  dispatch: (action: Action) => void;
-  session: Session | null;
-  login: (username: string, password: string) => Promise<string | null>;
-  logout: () => void;
-}
-
-const Ctx = createContext<StoreCtx | null>(null);
-
-function getInitialSession(): Session | null {
+function getStoredSession(): Session | null {
   try {
-    const raw = localStorage.getItem(SS_KEY) || sessionStorage.getItem(SS_KEY);
+    const raw = sessionStorage.getItem(SS_KEY);
     if (raw) return JSON.parse(raw);
   } catch { /* ignore */ }
   return null;
 }
 
+// ─── Context ───
+interface StoreContext {
+  state: AppState;
+  dispatch: (action: Action) => void;
+  session: Session | null;
+  login: (username: string, password: string) => Promise<string | null>;
+  adminLogin: (email: string, password: string) => Promise<string | null>;
+  logout: () => Promise<void>;
+  authLoading: boolean;
+}
+
+const Ctx = createContext<StoreContext | null>(null);
+
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(reducer, null, loadState);
-  const [session, setSession] = useState<Session | null>(getInitialSession);
+  const [session, setSession] = useState<Session | null>(getStoredSession);
+  const [authLoading, setAuthLoading] = useState(true);
 
-  // Persist + broadcast on every state change
+  // Sync state to localStorage & broadcast
   useEffect(() => {
-    localStorage.setItem(LS_KEY, JSON.stringify(state));
     try {
-      const bc = new BroadcastChannel(BC_NAME);
-      bc.postMessage({ type: "STATE", state });
-      bc.close();
+      localStorage.setItem(LS_KEY, JSON.stringify(state));
     } catch { /* ignore */ }
+
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        const bc = new BroadcastChannel(BC_NAME);
+        bc.postMessage({ type: "SYNC", state });
+        bc.close();
+      } catch { /* ignore */ }
+    }
   }, [state]);
 
-  // Listen for cross-tab updates
+  // Listen for BroadcastChannel updates from other tabs
   useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return;
     const bc = new BroadcastChannel(BC_NAME);
     bc.onmessage = (e) => {
-      if (e.data?.type === "STATE" && e.data.state.version > state.version) {
-        dispatch({ type: "HYDRATE", state: e.data.state });
+      if (e.data?.type === "SYNC" && e.data.state) {
+        if (e.data.state.version > state.version) {
+          dispatch({ type: "HYDRATE", state: e.data.state });
+        }
       }
     };
     return () => bc.close();
   }, [state.version]);
 
-  // Storage event fallback for cross-tab state & session sync
+  // Cross-tab storage sync fallback
   useEffect(() => {
-    const handler = (e: StorageEvent) => {
+    const handleStorage = (e: StorageEvent) => {
       if (e.key === LS_KEY && e.newValue) {
         try {
-          const parsed = JSON.parse(e.newValue);
-          if (parsed.version > state.version) {
-            dispatch({ type: "HYDRATE", state: parsed });
+          const remoteState = JSON.parse(e.newValue);
+          if (remoteState.version > state.version) {
+            dispatch({ type: "HYDRATE", state: remoteState });
           }
         } catch { /* ignore */ }
       }
-      if (e.key === SS_KEY) {
-        try {
-          setSession(e.newValue ? JSON.parse(e.newValue) : null);
-        } catch {
-          setSession(null);
-        }
-      }
     };
-    window.addEventListener("storage", handler);
-    return () => window.removeEventListener("storage", handler);
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
   }, [state.version]);
 
-  // Supabase session initialization & reactive listener
+  // Supabase Auth session listener & restorer
   useEffect(() => {
-    // 1. Initial session verification
-    supabase.auth.getSession().then(async ({ data: { session: authSession } }) => {
-      if (authSession?.user) {
-        const { data: profile } = await supabase
-          .from("profiles")
-          .select("id, role, full_name, is_active")
-          .eq("id", authSession.user.id)
-          .maybeSingle();
+    let isMounted = true;
 
-        if (profile && profile.is_active) {
-          const sess: Session = {
-            role: profile.role,
-            staffId: profile.id,
-            staffName: profile.full_name,
-          };
-          setSession(sess);
-          try {
-            localStorage.setItem(SS_KEY, JSON.stringify(sess));
+    async function syncAuthSession() {
+      try {
+        const { data: { session: authSession } } = await supabase.auth.getSession();
+        if (authSession?.user) {
+          // Check if admin authorization applies
+          const authCheck = await verifyAdminAuthorization(authSession.user);
+          if (authCheck.authorized && authCheck.profile) {
+            const sess: Session = {
+              role: "admin",
+              staffId: authCheck.profile.id,
+              staffName: authCheck.profile.full_name,
+            };
+            if (isMounted) {
+              setSession(sess);
+              sessionStorage.setItem(SS_KEY, JSON.stringify(sess));
+            }
+            return;
+          }
+
+          // Otherwise check standard profiles table
+          const { data: profile } = await supabase
+            .from("profiles")
+            .select("id, role, full_name, is_active")
+            .eq("id", authSession.user.id)
+            .maybeSingle();
+
+          if (profile && profile.is_active && isMounted) {
+            const sess: Session = {
+              role: profile.role,
+              staffId: profile.id,
+              staffName: profile.full_name,
+            };
+            setSession(sess);
             sessionStorage.setItem(SS_KEY, JSON.stringify(sess));
-          } catch { /* ignore */ }
-          return;
+            return;
+          }
+        }
+
+        if (isMounted) {
+          setSession(null);
+          sessionStorage.removeItem(SS_KEY);
+        }
+      } catch (err) {
+        console.warn("[AuthSync] Error restoring session:", err);
+      } finally {
+        if (isMounted) {
+          setAuthLoading(false);
         }
       }
-      // If no valid auth user exists in Supabase, do NOT treat localStorage as authorization
-      setSession(null);
-      localStorage.removeItem(SS_KEY);
-      sessionStorage.removeItem(SS_KEY);
-    });
+    }
 
-    // 2. onAuthStateChange reactive listener
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange(async (event, authSession) => {
+    syncAuthSession();
+
+    // Listen to Supabase auth state changes for all roles
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, authSession) => {
       if (event === "SIGNED_OUT" || !authSession?.user) {
         setSession(null);
-        localStorage.removeItem(SS_KEY);
         sessionStorage.removeItem(SS_KEY);
       } else if (event === "SIGNED_IN" || event === "TOKEN_REFRESHED") {
+        const authCheck = await verifyAdminAuthorization(authSession.user);
+        if (authCheck.authorized && authCheck.profile) {
+          const sess: Session = {
+            role: "admin",
+            staffId: authCheck.profile.id,
+            staffName: authCheck.profile.full_name,
+          };
+          setSession(sess);
+          sessionStorage.setItem(SS_KEY, JSON.stringify(sess));
+          return;
+        }
+
         const { data: profile } = await supabase
           .from("profiles")
           .select("id, role, full_name, is_active")
@@ -337,48 +392,73 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             staffName: profile.full_name,
           };
           setSession(sess);
-          try {
-            localStorage.setItem(SS_KEY, JSON.stringify(sess));
-            sessionStorage.setItem(SS_KEY, JSON.stringify(sess));
-          } catch { /* ignore */ }
-
-          // TEMPORARY TEST — remove after checking the result
-          const { data, error } = await supabase.rpc("get_active_waiters");
-          console.log("[TEST get_active_waiters]", { data, error });
-
-          return;
+          sessionStorage.setItem(SS_KEY, JSON.stringify(sess));
         } else {
+          await supabase.auth.signOut();
           setSession(null);
+          sessionStorage.removeItem(SS_KEY);
         }
       }
     });
 
     return () => {
+      isMounted = false;
       subscription.unsubscribe();
     };
   }, []);
 
-  // Supabase Auth Integration: Handles staff login via supabase.auth.signInWithPassword
+  // Real Supabase Staff Login (Username or Email + Password)
   const login = useCallback(async (username: string, password: string): Promise<string | null> => {
     const trimmedUser = username.trim().toLowerCase();
-    const email = trimmedUser.includes("@") ? trimmedUser : `${trimmedUser}@sunnyburger.com`;
+    if (!trimmedUser || !password) {
+      return "Please enter both username and password.";
+    }
 
     try {
+      // 1. Resolve username to Supabase Auth email via secure RPC
+      let emailToAuth = trimmedUser.includes("@") ? trimmedUser : "";
+
+      const { data: rpcData, error: rpcError } = await supabase.rpc("resolve_staff_login_email", {
+        p_username: trimmedUser,
+      });
+
+      if (!rpcError && rpcData) {
+        if (rpcData.found && rpcData.is_active === false) {
+          return "This account is deactivated. Contact admin.";
+        }
+        if (rpcData.found && rpcData.email) {
+          emailToAuth = rpcData.email;
+        } else if (!rpcData.found && !trimmedUser.includes("@")) {
+          return "Invalid username or password.";
+        }
+      } else if (!emailToAuth) {
+        // Fallback email format if RPC is not yet migrated
+        emailToAuth = `${trimmedUser}@gmail.com`;
+      }
+
+      // 2. Authenticate through Supabase Auth
       const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
-        email,
+        email: emailToAuth,
         password,
       });
 
-      if (authError) {
-        console.warn("[Auth] Supabase signInWithPassword error:", authError.message);
-        return authError.message || "Invalid username or password.";
+      if (authError || !authData.user) {
+        return authError?.message || "Invalid username or password.";
       }
 
-      if (!authData.user) {
-        return "Authentication failed: No user returned.";
+      // 3. Verify active profile and role from public.profiles
+      const authCheck = await verifyAdminAuthorization(authData.user);
+      if (authCheck.authorized && authCheck.profile) {
+        const sess: Session = {
+          role: "admin",
+          staffId: authCheck.profile.id,
+          staffName: authCheck.profile.full_name,
+        };
+        sessionStorage.setItem(SS_KEY, JSON.stringify(sess));
+        setSession(sess);
+        return null;
       }
 
-      // Fetch corresponding staff profile from profiles table (explicitly restricted columns)
       const { data: profile, error: profError } = await supabase
         .from("profiles")
         .select("id, role, full_name, is_active")
@@ -386,12 +466,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         .maybeSingle();
 
       if (profError) {
-        console.warn("[Auth] Profile query failed:", profError.message);
-        return `Failed to retrieve profile: ${profError.message}`;
+        await supabase.auth.signOut();
+        return `Failed to verify staff profile: ${profError.message}`;
       }
 
       if (!profile) {
-        return "Staff profile not found for this account. Please verify database records.";
+        await supabase.auth.signOut();
+        return "Staff profile not found. Contact your administrator.";
       }
 
       if (!profile.is_active) {
@@ -404,16 +485,53 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         staffId: profile.id,
         staffName: profile.full_name,
       };
-
-      try {
-        localStorage.setItem(SS_KEY, JSON.stringify(sess));
-        sessionStorage.setItem(SS_KEY, JSON.stringify(sess));
-      } catch { /* ignore */ }
+      sessionStorage.setItem(SS_KEY, JSON.stringify(sess));
       setSession(sess);
       return null;
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       return `Login error: ${msg}`;
+    }
+  }, []);
+
+  // Admin Dedicated Login (Strictly uses Supabase Auth)
+  const adminLogin = useCallback(async (email: string, password: string): Promise<string | null> => {
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) return "Please provide your email address.";
+
+    try {
+      const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
+        email: trimmedEmail,
+        password,
+      });
+
+      if (authError) {
+        return authError.message || "Invalid login credentials. Please verify your email and password.";
+      }
+
+      if (!authData.user) {
+        return "Authentication failed: No user record returned by Supabase.";
+      }
+
+      // Enforce Admin authorization
+      const authCheck = await verifyAdminAuthorization(authData.user);
+      if (!authCheck.authorized || !authCheck.profile) {
+        await supabase.auth.signOut();
+        return authCheck.error || "Access denied: Account lacks Admin privileges.";
+      }
+
+      const sess: Session = {
+        role: "admin",
+        staffId: authCheck.profile.id,
+        staffName: authCheck.profile.full_name,
+      };
+
+      sessionStorage.setItem(SS_KEY, JSON.stringify(sess));
+      setSession(sess);
+      return null;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return `Admin authentication failed: ${msg}`;
     }
   }, []);
 
@@ -424,10 +542,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       console.warn("Sign out error:", err);
     }
     setSession(null);
-    try {
-      localStorage.removeItem(SS_KEY);
-      sessionStorage.removeItem(SS_KEY);
-    } catch { /* ignore */ }
+    sessionStorage.removeItem(SS_KEY);
+    localStorage.removeItem(SS_KEY);
   }, []);
 
   // RBAC Action Dispatcher: Enforces role permissions on state mutations
@@ -450,11 +566,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       "ADD_STAFF",
       "UPDATE_STAFF",
       "TOGGLE_ACTIVE",
-      "ADD_MENU",
-      "UPDATE_MENU",
-      "DELETE_MENU",
-      "TOGGLE_AVAILABLE",
-      "RESET_DEMO",
     ];
     if (adminActions.includes(action.type) && role !== "admin") {
       console.warn(`[RBAC] Forbidden: Role '${role}' cannot perform '${action.type}'`);
@@ -502,7 +613,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [session]);
 
   return (
-    <Ctx.Provider value={{ state, dispatch: dispatchWithAuth, session, login, logout }}>
+    <Ctx.Provider value={{ state, dispatch: dispatchWithAuth, session, login, adminLogin, logout, authLoading }}>
       {children}
     </Ctx.Provider>
   );
