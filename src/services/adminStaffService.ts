@@ -16,6 +16,7 @@ export interface StaffProfileRecord {
 export interface CreateStaffInput {
   full_name: string;
   username: string;
+  email?: string;
   password: string;
   role: Role;
   phone?: string;
@@ -44,6 +45,20 @@ export function validateUsername(username: string): string | null {
 export function validateStaffPassword(password: string): string | null {
   if (!password) return "Password is required.";
   if (password.length < 8) return "Password must be at least 8 characters long.";
+  return null;
+}
+
+export function generateStaffEmail(username: string): string {
+  const clean = username.trim().toLowerCase();
+  return `${clean}@gmail.com`;
+}
+
+export function validateStaffEmail(email?: string): string | null {
+  const clean = (email || "").trim().toLowerCase();
+  if (!clean) return null; // Optional: defaults to <username>@gmail.com
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+    return "Please enter a valid email address.";
+  }
   return null;
 }
 
@@ -121,17 +136,22 @@ export class AdminStaffService {
     if (!input.full_name.trim()) throw new Error("Full name is required.");
     const userErr = validateUsername(input.username);
     if (userErr) throw new Error(userErr);
+    const emailErr = validateStaffEmail(input.email);
+    if (emailErr) throw new Error(emailErr);
     const passErr = validateStaffPassword(input.password);
     if (passErr) throw new Error(passErr);
     if (!VALID_ROLES.includes(input.role)) throw new Error(`Invalid role '${input.role}'.`);
 
+    const cleanUsername = input.username.trim().toLowerCase();
+    const cleanEmail = input.email?.trim().toLowerCase() || generateStaffEmail(cleanUsername);
     const headers = await getAuthHeaders();
     const { data, error } = await supabase.functions.invoke("admin-staff", {
       headers,
       body: {
         action: "create_staff",
         full_name: input.full_name.trim(),
-        username: input.username.trim().toLowerCase(),
+        username: cleanUsername,
+        email: cleanEmail,
         password: input.password,
         role: input.role,
         phone: input.phone?.trim() || null,
@@ -315,6 +335,30 @@ export class AdminStaffService {
         action: "reset_password",
         staff_id: staffId,
         new_password: newPassword,
+      },
+    });
+
+    if (error || !data?.success) {
+      const msg = await extractFunctionError(error, data);
+      throw new Error(msg);
+    }
+  }
+
+  /**
+   * Permanently remove a staff member (profile, role-specific waiter_names record, and Auth user)
+   * via the `admin-staff` Edge Function, preserving historical order/payment records.
+   */
+  static async removeStaff(staffId: string): Promise<void> {
+    if (!staffId || !staffId.trim()) {
+      throw new Error("Staff ID is required.");
+    }
+
+    const headers = await getAuthHeaders();
+    const { data, error } = await supabase.functions.invoke("admin-staff", {
+      headers,
+      body: {
+        action: "remove_staff",
+        staff_id: staffId.trim(),
       },
     });
 

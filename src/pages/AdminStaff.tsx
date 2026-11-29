@@ -12,6 +12,7 @@ import {
   EyeSlash,
   WarningCircle,
   ArrowsClockwise,
+  Trash,
 } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import {
@@ -37,6 +38,7 @@ export default function AdminStaff() {
   const [form, setForm] = useState({
     full_name: "",
     username: "",
+    email: "",
     password: "",
     role: "waiter" as Role,
     phone: "",
@@ -51,6 +53,10 @@ export default function AdminStaff() {
 
   // Confirm Activate/Deactivate modal state
   const [toggleTarget, setToggleTarget] = useState<StaffProfileRecord | null>(null);
+
+  // Confirm Remove Staff modal state
+  const [removeTarget, setRemoveTarget] = useState<StaffProfileRecord | null>(null);
+  const [removeError, setRemoveError] = useState<string | null>(null);
 
   const adminId = session?.staffId || "";
 
@@ -76,6 +82,7 @@ export default function AdminStaff() {
     setForm({
       full_name: "",
       username: "",
+      email: "",
       password: "",
       role: "waiter",
       phone: "",
@@ -94,6 +101,7 @@ export default function AdminStaff() {
     setForm({
       full_name: s.full_name,
       username: s.username,
+      email: s.email || "",
       password: "",
       role: s.role,
       phone: s.phone || "",
@@ -125,6 +133,7 @@ export default function AdminStaff() {
         const created = await AdminStaffService.createStaff({
           full_name: form.full_name,
           username: form.username,
+          email: form.email,
           password: form.password,
           role: form.role,
           phone: form.phone,
@@ -177,6 +186,27 @@ export default function AdminStaff() {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       setResetError(msg);
+      toast.error(msg);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleConfirmRemove = async () => {
+    if (!removeTarget || submitting) return;
+    setRemoveError(null);
+    setSubmitting(true);
+    const targetId = removeTarget.id;
+    const targetName = removeTarget.full_name;
+    try {
+      await AdminStaffService.removeStaff(targetId);
+      setStaff((prev) => prev.filter((item) => item.id !== targetId));
+      toast.success(`Removed staff member "${targetName}"`);
+      setRemoveTarget(null);
+      await loadStaff();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setRemoveError(msg);
       toast.error(msg);
     } finally {
       setSubmitting(false);
@@ -281,7 +311,8 @@ export default function AdminStaff() {
                       </div>
                       <div>
                         <p className="font-semibold text-zinc-900">{s.full_name}</p>
-                        {s.phone && <p className="text-xs text-zinc-500">{s.phone}</p>}
+                        <p className="text-xs text-zinc-500">{s.email}</p>
+                        {s.phone && <p className="text-xs text-zinc-400">{s.phone}</p>}
                       </div>
                     </div>
                   </td>
@@ -346,6 +377,18 @@ export default function AdminStaff() {
                         title={s.is_active ? "Deactivate account" : "Activate account"}
                       >
                         <ShieldCheck className="w-4 h-4" />
+                      </button>
+                      <button
+                        onClick={() => {
+                          setRemoveTarget(s);
+                          setRemoveError(null);
+                        }}
+                        disabled={s.id === adminId}
+                        className="p-2 rounded-lg text-red-600 hover:bg-red-50 transition cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                        title={s.id === adminId ? "Cannot remove your own active admin account" : "Remove staff member"}
+                        aria-label={`Remove ${s.full_name}`}
+                      >
+                        <Trash className="w-4 h-4" />
                       </button>
                     </div>
                   </td>
@@ -418,6 +461,22 @@ export default function AdminStaff() {
               </select>
             </div>
           </div>
+
+          {!editing && (
+            <div>
+              <label htmlFor="staff-email" className="block text-xs font-semibold text-zinc-700 uppercase tracking-wider mb-1">
+                Email <span className="text-zinc-400 font-normal">(Optional — defaults to username@gmail.com)</span>
+              </label>
+              <input
+                id="staff-email"
+                type="email"
+                value={form.email}
+                onChange={(e) => setForm({ ...form, email: e.target.value })}
+                placeholder={form.username ? `${form.username.trim().toLowerCase()}@gmail.com` : "e.g. abenu@gmail.com"}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-zinc-300 focus:ring-2 focus:ring-amber-400 outline-none text-sm"
+              />
+            </div>
+          )}
 
           {!editing && (
             <div>
@@ -585,6 +644,54 @@ export default function AdminStaff() {
             <button
               type="button"
               onClick={() => setToggleTarget(null)}
+              disabled={submitting}
+              className="px-4 py-2.5 rounded-xl text-sm font-medium text-zinc-600 border border-zinc-200 hover:bg-zinc-50 cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Remove Staff Confirmation Modal */}
+      <Modal
+        open={!!removeTarget}
+        onClose={() => !submitting && setRemoveTarget(null)}
+        title="Remove Staff Member"
+      >
+        <div className="space-y-4">
+          {removeError && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium flex items-start gap-2">
+              <WarningCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{removeError}</span>
+            </div>
+          )}
+          <p className="text-sm text-zinc-700">
+            Are you sure you want to permanently remove{" "}
+            <span className="font-bold">{removeTarget?.full_name}</span>{" "}
+            (<span className="font-mono text-xs">@{removeTarget?.username}</span>,{" "}
+            <span className="capitalize">{removeTarget?.role}</span>)?
+          </p>
+          <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl p-3 space-y-1">
+            <p className="font-semibold">This action is permanent and cannot be undone.</p>
+            <p>
+              It will permanently remove their login access, profile record
+              {removeTarget?.role === "waiter" ? ", and waiter_names entry" : ""}. Accounts with
+              existing orders or payment history cannot be deleted and should be deactivated instead.
+            </p>
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={handleConfirmRemove}
+              disabled={submitting}
+              className="flex-1 py-2.5 rounded-xl font-bold text-white text-sm bg-red-600 hover:bg-red-500 transition cursor-pointer disabled:opacity-60"
+            >
+              {submitting ? "Removing..." : "Confirm Remove"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setRemoveTarget(null)}
               disabled={submitting}
               className="px-4 py-2.5 rounded-xl text-sm font-medium text-zinc-600 border border-zinc-200 hover:bg-zinc-50 cursor-pointer"
             >

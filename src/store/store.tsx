@@ -431,7 +431,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
       } else if (!emailToAuth) {
         // Fallback email format if RPC is not yet migrated
-        emailToAuth = `${trimmedUser}@staff.sunnyburger.local`;
+        emailToAuth = `${trimmedUser}@gmail.com`;
       }
 
       // 2. Authenticate through Supabase Auth

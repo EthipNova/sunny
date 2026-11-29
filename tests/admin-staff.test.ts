@@ -7,6 +7,8 @@ import {
   AdminStaffService,
   validateUsername,
   validateStaffPassword,
+  validateStaffEmail,
+  generateStaffEmail,
 } from "../src/services/adminStaffService.ts";
 
 console.log("=======================================================================");
@@ -25,7 +27,17 @@ async function runTests() {
   assert.notStrictEqual(validateStaffPassword(""), null);
   assert.notStrictEqual(validateStaffPassword("1234567"), null);
   assert.strictEqual(validateStaffPassword("StrongPass123"), null);
-  console.log("✓ PASSED: Username and password validation rules enforced.\n");
+
+  assert.strictEqual(validateStaffEmail(""), null);
+  assert.strictEqual(validateStaffEmail("waiter3@sunnyburger.com"), null);
+  assert.notStrictEqual(validateStaffEmail("not-an-email"), null);
+
+  assert.strictEqual(generateStaffEmail("abenu"), "abenu@gmail.com");
+  assert.strictEqual(generateStaffEmail("  Henok  "), "henok@gmail.com");
+  assert.strictEqual(generateStaffEmail("waiter01"), "waiter01@gmail.com");
+  assert.strictEqual(generateStaffEmail("chef01"), "chef01@gmail.com");
+  assert.strictEqual(generateStaffEmail("cashier01"), "cashier01@gmail.com");
+  console.log("✓ PASSED: Username, email, and password validation rules enforced.\n");
 
   // Test 2: AdminStaffService validation rejects invalid inputs
   console.log("--- Test 2: AdminStaffService Rejects Invalid Inputs ---");
@@ -56,6 +68,21 @@ async function runTests() {
     err2 = e.message;
   }
   assert.match(err2, /at least 8 characters/i);
+
+  let err3 = "";
+  try {
+    await AdminStaffService.createStaff({
+      full_name: "Selam",
+      username: "waiter_selam",
+      email: "invalid-email",
+      password: "Password123",
+      role: "waiter",
+      is_active: true,
+    });
+  } catch (e: any) {
+    err3 = e.message;
+  }
+  assert.match(err3, /valid email address/i);
   console.log("✓ PASSED: Invalid staff creation inputs rejected.\n");
 
   // Test 3: No SEED_STAFF / localStorage / fake login in auth or staff management
@@ -83,10 +110,36 @@ async function runTests() {
   assert.strictEqual(edgeFnSrc.includes("userClient.auth.getUser(jwt)"), true, "Edge function must validate explicit JWT");
   assert.strictEqual(edgeFnSrc.includes("No profile record found in public.profiles"), true, "Edge function must report missing profile clearly");
   assert.strictEqual(edgeFnSrc.includes("deleteUser(newUserId)"), true, "Edge function must rollback auth user if profile insert fails");
+  assert.strictEqual(edgeFnSrc.includes('.upsert('), true, "Edge function must upsert profile by Auth UUID");
+  assert.strictEqual(edgeFnSrc.includes('.ilike("email", authEmail)'), true, "Edge function must reject duplicate emails");
+  assert.strictEqual(edgeFnSrc.includes("password_hash:"), false, "Edge function must never store password_hash");
+  assert.strictEqual(edgeFnSrc.includes("@gmail.com"), true, "Edge function must generate @gmail.com staff emails");
+  assert.strictEqual(edgeFnSrc.includes("staff.sunnyburger.local"), false, "Edge function must not generate @staff.sunnyburger.local");
+  assert.strictEqual(storeSrc.includes("staff.sunnyburger.local"), false, "store.tsx must not fall back to @staff.sunnyburger.local");
+  assert.strictEqual(staffSvcSrc.includes("staff.sunnyburger.local"), false, "adminStaffService.ts must not reference @staff.sunnyburger.local");
+  assert.strictEqual(staffPageSrc.includes("staff.sunnyburger.local"), false, "AdminStaff.tsx must not reference @staff.sunnyburger.local");
   assert.strictEqual(edgeFnSrc.includes("reset_password"), true, "Edge function must support admin password reset");
   assert.strictEqual(staffSvcSrc.includes("getAuthHeaders()"), true, "adminStaffService must attach current session Bearer JWT");
+  assert.strictEqual(staffPageSrc.includes("staff-email"), true, "AdminStaff.tsx must provide email input");
+  assert.strictEqual(staffPageSrc.includes("s.email"), true, "AdminStaff.tsx must display staff email");
   assert.strictEqual(migrationSrc.includes("uq_profiles_username_lower"), true, "Migration must enforce unique case-insensitive username");
   assert.strictEqual(migrationSrc.includes("resolve_staff_login_email"), true, "Migration must provide resolve_staff_login_email RPC");
+
+  const consistencyMigSrc = fs.readFileSync("supabase/migrations/20261129_waiter_creation_consistency.sql", "utf-8");
+  assert.strictEqual(consistencyMigSrc.includes("DROP NOT NULL"), true, "Consistency migration must ensure password_hash is nullable");
+  assert.strictEqual(consistencyMigSrc.includes("uq_profiles_email_lower"), true, "Consistency migration must enforce unique email");
+  assert.strictEqual(consistencyMigSrc.includes("GRANT SELECT, INSERT, UPDATE, DELETE ON public.waiter_names TO service_role"), true, "Consistency migration must grant service_role access to waiter_names");
+  assert.strictEqual(consistencyMigSrc.includes("waiter_names_id_seq"), true, "Consistency migration must ensure waiter_names.id sequence default");
+
+  assert.strictEqual(edgeFnSrc.includes('.from("waiter_names")'), true, "Edge function must insert waiter records into public.waiter_names");
+  assert.strictEqual(edgeFnSrc.includes('role === "waiter"'), true, "Edge function must handle waiter-specific waiter_names storage");
+  assert.strictEqual(edgeFnSrc.includes('.from("profiles").delete().eq("id", newUserId)'), true, "Edge function must rollback profiles row if waiter_names insert fails");
+  assert.strictEqual(edgeFnSrc.includes('action === "remove_staff"'), true, "Edge function must support remove_staff action");
+  assert.strictEqual(edgeFnSrc.includes("staffId === callerId"), true, "Edge function must prevent admin self-removal");
+  assert.strictEqual(edgeFnSrc.includes("Cannot remove the last active administrator"), true, "Edge function must protect last active admin");
+  assert.strictEqual(edgeFnSrc.includes("adminClient.auth.admin.deleteUser(staffId)"), true, "Edge function must remove Auth user on staff removal");
+  assert.strictEqual(staffPageSrc.includes("Remove Staff Member"), true, "AdminStaff.tsx must render Remove Staff confirmation modal");
+  assert.strictEqual(staffPageSrc.includes("Confirm Remove"), true, "AdminStaff.tsx must require explicit confirmation before removal");
   console.log("✓ PASSED: Edge Function and SQL migration security invariants verified.\n");
 
   // Test 5: Old "Change Password" panel removed from Shell & new Admin Staff Passwords panel enforced
@@ -109,6 +162,14 @@ async function runTests() {
     mismatchErr = e.message;
   }
   assert.match(mismatchErr, /do not match/i, "Mismatched password confirmation must be rejected");
+
+  let emptyRemoveErr = "";
+  try {
+    await AdminStaffService.removeStaff("");
+  } catch (e: any) {
+    emptyRemoveErr = e.message;
+  }
+  assert.match(emptyRemoveErr, /Staff ID is required/i, "Empty staff ID must be rejected on removeStaff");
   console.log("✓ PASSED: Old Change Password panel removed and Admin Staff Password Management verified.\n");
 
   console.log("=======================================================================");
