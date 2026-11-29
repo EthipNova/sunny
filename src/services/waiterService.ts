@@ -77,6 +77,38 @@ export interface ServiceResult<T> {
   isDuplicate?: boolean;
 }
 
+interface AddItemsToExistingOrderSuccess {
+  success: true;
+  id: number | string;
+  order_number: string;
+}
+
+type AddItemsToExistingOrderResponse =
+  | AddItemsToExistingOrderSuccess
+  | {
+      success: false;
+      error: string;
+    };
+
+function isAddItemsToExistingOrderResponse(
+  data: unknown
+): data is AddItemsToExistingOrderResponse {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) {
+    return false;
+  }
+
+  const response = data as Record<string, unknown>;
+  if (response.success === false) {
+    return typeof response.error === "string";
+  }
+
+  return (
+    response.success === true &&
+    (typeof response.id === "number" || typeof response.id === "string") &&
+    typeof response.order_number === "string"
+  );
+}
+
 interface OrderReadyError extends Error {
   code?: string;
 }
@@ -956,41 +988,51 @@ export const waiterService = {
   },
 
   /**
-   * Add new line items to an existing placed & unpaid order
+   * Add new line items to an existing order after server-side PIN verification.
    */
   async addItemsToOrder(
     orderId: number,
     items: AddItemPayload[],
-    waiterName: string
-  ): Promise<ServiceResult<OrderDb>> {
+    credential: string
+  ): Promise<ServiceResult<AddItemsToExistingOrderSuccess>> {
     if (!items || items.length === 0) {
       return { data: null, error: new Error("Must select at least one item to add.") };
     }
-    if (!waiterName || waiterName.trim() === "") {
-      return { data: null, error: new Error("Please enter your name to add items.") };
+    if (credential.length === 0) {
+      return { data: null, error: new Error("Enter your PIN to add items.") };
     }
 
     try {
       const rpcItems = items.map((i) => ({
         menu_item_id: i.menuItemId,
         quantity: i.quantity,
-        special_instructions: i.specialInstructions || null,
+        special_instructions: i.specialInstructions?.trim() || null,
       }));
 
-      const { data, error } = await supabase.rpc("add_items_to_waiter_order", {
+      const { data, error } = await supabase.rpc("add_items_to_existing_order", {
         p_order_id: orderId,
         p_items: rpcItems,
-        p_waiter_name: waiterName.trim(),
+        p_credential: credential,
       });
 
       if (error) {
         hasRlsError = error.code === "42501";
         lastErrorMessage = error.message;
-        console.warn("[waiterService.addItemsToOrder] RPC error:", error.message);
         return { data: null, error: new Error(error.message), isRlsBlocked: hasRlsError };
       }
 
-      return { data: data as OrderDb, error: null };
+      if (!isAddItemsToExistingOrderResponse(data)) {
+        return {
+          data: null,
+          error: new Error("Invalid response received from the item addition service."),
+        };
+      }
+
+      if (data.success === false) {
+        return { data: null, error: new Error(data.error) };
+      }
+
+      return { data, error: null };
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       return { data: null, error: new Error(msg), isRlsBlocked: true };

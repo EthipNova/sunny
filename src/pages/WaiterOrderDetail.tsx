@@ -64,10 +64,10 @@ export default function WaiterOrderDetail({ orderId, onBack, onOrderUpdated }: P
     fetchDetail();
   }, [fetchDetail]);
 
-  const handleItemsAdded = () => {
-    fetchDetail();
+  const handleItemsAdded = async () => {
+    await fetchDetail();
     if (onOrderUpdated) {
-      onOrderUpdated();
+      await onOrderUpdated();
     }
   };
 
@@ -99,7 +99,21 @@ export default function WaiterOrderDetail({ orderId, onBack, onOrderUpdated }: P
     );
   }
 
-  const { order, items, status_history, audit_entries, bill_state, can_add_items, can_add_items_reason } = detail;
+  const { order, items, status_history, audit_entries, bill_state } = detail;
+  const addItemsStatusAllowed =
+    order.order_status === "placed" ||
+    order.order_status === "accepted" ||
+    order.order_status === "preparing";
+  const hasOrderWaiterName = Boolean(order.waiter_name?.trim());
+  const addItemsBlockReason = !addItemsStatusAllowed
+    ? order.order_status === "ready"
+      ? "Order is ready; items can no longer be added."
+      : order.order_status === "served"
+        ? "Order is served; items can no longer be added."
+        : "Order is cancelled; items cannot be added."
+    : !hasOrderWaiterName
+      ? "Waiter name is not recorded for this order."
+      : null;
 
   // Format timestamp in local / Addis Ababa display
   const createdDate = new Date(order.created_at);
@@ -162,7 +176,7 @@ export default function WaiterOrderDetail({ orderId, onBack, onOrderUpdated }: P
             <span>Refresh</span>
           </button>
 
-          {can_add_items ? (
+          {!addItemsBlockReason ? (
             <button
               type="button"
               onClick={() => setIsAddModalOpen(true)}
@@ -174,7 +188,7 @@ export default function WaiterOrderDetail({ orderId, onBack, onOrderUpdated }: P
           ) : (
             <div className="text-[11px] bg-zinc-100 border border-zinc-200 text-zinc-600 px-3 py-1.5 rounded-lg font-medium flex items-center gap-1.5">
               <WarningCircle className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-              <span>{can_add_items_reason || "Item additions locked"}</span>
+              <span>{addItemsBlockReason}</span>
             </div>
           )}
         </div>
@@ -372,13 +386,13 @@ export default function WaiterOrderDetail({ orderId, onBack, onOrderUpdated }: P
 
             {/* Addition Status Notice */}
             <div className="mt-5 pt-4 border-t border-zinc-100">
-              {can_add_items ? (
+              {!addItemsBlockReason ? (
                 <div className="p-3 bg-amber-50 rounded-lg border border-amber-200 text-xs text-amber-800 space-y-1.5">
                   <p className="font-bold flex items-center gap-1">
-                    <Plus className="w-3.5 h-3.5 text-amber-600" /> Eligible for Item Additions
+                    <Plus className="w-3.5 h-3.5 text-amber-600" /> Order Status Allows Item Additions
                   </p>
                   <p className="text-[11px] text-amber-700">
-                    This order is placed and unpaid. You can append additional menu items.
+                    The database verifies the PIN and checks order eligibility when items are submitted.
                   </p>
                   <button
                     type="button"
@@ -391,7 +405,7 @@ export default function WaiterOrderDetail({ orderId, onBack, onOrderUpdated }: P
               ) : (
                 <div className="p-3 bg-zinc-50 rounded-lg border border-zinc-200 text-xs text-zinc-500 space-y-1">
                   <p className="font-semibold text-zinc-700">Additions Not Permitted</p>
-                  <p className="text-[11px]">{can_add_items_reason}</p>
+                  <p className="text-[11px]">{addItemsBlockReason}</p>
                 </div>
               )}
             </div>
@@ -406,6 +420,7 @@ export default function WaiterOrderDetail({ orderId, onBack, onOrderUpdated }: P
           onClose={() => setIsAddModalOpen(false)}
           orderId={order.id}
           orderNumber={order.order_number}
+          orderWaiterName={order.waiter_name}
           onSuccess={handleItemsAdded}
         />
       )}
