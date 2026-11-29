@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect } from "react";
 import { waiterService } from "../services/waiterService";
 import type { MenuItemDb, MenuCategoryDb, AddItemPayload } from "../types/database";
 import { Modal, Spinner } from "../components/ui-bits";
@@ -20,7 +20,8 @@ interface Props {
   onClose: () => void;
   orderId: number;
   orderNumber: string;
-  onSuccess: () => void;
+  orderWaiterName: string | null | undefined;
+  onSuccess: () => void | Promise<void>;
 }
 
 interface SelectedLineItem {
@@ -36,6 +37,7 @@ export default function WaiterAddItemsModal({
   onClose,
   orderId,
   orderNumber,
+  orderWaiterName,
   onSuccess,
 }: Props) {
   const [menuItems, setMenuItems] = useState<MenuItemDb[]>([]);
@@ -46,58 +48,37 @@ export default function WaiterAddItemsModal({
 
   // Form inputs
   const [selectedItems, setSelectedItems] = useState<SelectedLineItem[]>([]);
-  const [waiterName, setWaiterName] = useState("");
-  const [activeWaiterNames, setActiveWaiterNames] = useState<string[]>([]);
-  const [loadingNames, setLoadingNames] = useState(false);
-  const [namesError, setNamesError] = useState<string | null>(null);
+  const [credential, setCredential] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const loadNames = useCallback(async () => {
-    setLoadingNames(true);
-    setNamesError(null);
-    const res = await waiterService.fetchActiveWaiterNames();
-    if (res.error) {
-      setNamesError(res.error.message);
-      setActiveWaiterNames([]);
-    } else if (res.data) {
-      setActiveWaiterNames(res.data);
-    }
-    setLoadingNames(false);
-  }, []);
+  const handleClose = () => {
+    setCredential("");
+    onClose();
+  };
 
-  // Load menu items, categories, and active waiter names when modal opens
+  // Load menu items and categories when the modal opens.
   useEffect(() => {
     if (!open) {
       setSelectedItems([]);
-      setWaiterName("");
+      setCredential("");
       setErrorMsg(null);
-      setNamesError(null);
       return;
     }
 
     let active = true;
     async function loadData() {
       setLoadingMenu(true);
-      setLoadingNames(true);
       setErrorMsg(null);
-      setNamesError(null);
-      const [itemsRes, catsRes, namesRes] = await Promise.all([
+      const [itemsRes, catsRes] = await Promise.all([
         waiterService.fetchMenuItems(),
         waiterService.fetchCategories(),
-        waiterService.fetchActiveWaiterNames(),
       ]);
 
       if (active) {
         if (itemsRes.data) setMenuItems(itemsRes.data.filter((i) => i.is_available));
         if (catsRes.data) setCategories(catsRes.data);
-        if (namesRes.error) {
-          setNamesError(namesRes.error.message);
-        } else if (namesRes.data) {
-          setActiveWaiterNames(namesRes.data);
-        }
         setLoadingMenu(false);
-        setLoadingNames(false);
       }
     }
 
@@ -175,45 +156,58 @@ export default function WaiterAddItemsModal({
       return;
     }
 
-    const cleanName = waiterName.trim();
-    if (!cleanName) {
-      toast.error("Please select your name for order attribution.");
+    if (!credential) {
+      toast.error("Enter your PIN to add items.");
       return;
     }
 
-    if (cleanName.toLowerCase() === "not recorded") {
-      toast.error('The waiter name "Not recorded" is reserved and cannot be used.');
-      return;
-    }
-
-    setSubmitting(true);
-    setErrorMsg(null);
-
+    const submittedCredential = credential;
+    setCredential("");
     const payload: AddItemPayload[] = selectedItems.map((item) => ({
       menuItemId: item.menuItemId,
       quantity: item.quantity,
       specialInstructions: item.specialInstructions?.trim() || undefined,
     }));
 
-    const res = await waiterService.addItemsToOrder(orderId, payload, cleanName);
+    setSubmitting(true);
+    setErrorMsg(null);
+    try {
+      const res = await waiterService.addItemsToOrder(orderId, payload, submittedCredential);
 
-    setSubmitting(false);
+      if (res.error) {
+        setErrorMsg(res.error.message);
+        toast.error(res.error.message);
+        return;
+      }
 
-    if (res.error) {
-      setErrorMsg(res.error.message);
-      toast.error(`Failed to add items: ${res.error.message}`);
-      return;
+      if (
+        !res.data ||
+        String(res.data.id) !== String(orderId) ||
+        res.data.order_number !== orderNumber
+      ) {
+        const message = "The item addition response did not match this order.";
+        setErrorMsg(message);
+        toast.error(message);
+        return;
+      }
+
+      await onSuccess();
+      toast.success(`Items successfully added to Order ${orderNumber}!`);
+      handleClose();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      setErrorMsg(message);
+      toast.error(message);
+    } finally {
+      setCredential("");
+      setSubmitting(false);
     }
-
-    toast.success(`Items successfully added to Order ${orderNumber}!`);
-    onSuccess();
-    onClose();
   };
 
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={handleClose}
       title={`Add Items to Order ${orderNumber}`}
     >
       <div className="space-y-5 max-h-[75vh] overflow-y-auto pr-1">
@@ -224,78 +218,31 @@ export default function WaiterAddItemsModal({
           </div>
         )}
 
-        {/* Waiter Name Select (Required from Supabase-Managed List) */}
+        {/* Waiter attribution comes from the existing order and is read-only. */}
         <div className="bg-zinc-50 rounded-xl p-3.5 border border-zinc-200">
-          <label htmlFor="add-waiter-name-select" className="text-xs font-semibold text-zinc-800 flex items-center gap-1.5 mb-1.5">
+          <label className="text-xs font-semibold text-zinc-800 flex items-center gap-1.5 mb-1.5">
             <User className="w-3.5 h-3.5 text-zinc-600" />
-            Your Name (Server Attribution) <span className="text-red-500">*</span>
+            Order Waiter
           </label>
+          <p className="text-sm font-semibold text-zinc-900">
+            {orderWaiterName?.trim() || "Not recorded"}
+          </p>
+        </div>
 
-          {loadingNames ? (
-            <div className="py-2 flex items-center gap-2 text-xs text-zinc-500">
-              <SpinnerGap className="w-3.5 h-3.5 animate-spin text-amber-500" />
-              <span>Loading staff names from database...</span>
-            </div>
-          ) : namesError ? (
-            <div className="p-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 flex items-center justify-between">
-              <span>Failed to load staff list: {namesError}</span>
-              <button
-                type="button"
-                onClick={loadNames}
-                className="px-2 py-0.5 bg-red-600 text-white rounded text-xs hover:bg-red-700 cursor-pointer"
-              >
-                Retry
-              </button>
-            </div>
-          ) : activeWaiterNames.length === 0 ? (
-            <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-800">
-              <p className="font-semibold">No waiter names are set up yet.</p>
-              <p className="mt-0.5">Ask the manager to add them in Supabase.</p>
-            </div>
-          ) : (
-            <div className="space-y-2.5">
-              <select
-                id="add-waiter-name-select"
-                value={waiterName}
-                onChange={(e) => setWaiterName(e.target.value)}
-                className="w-full py-2 px-3 rounded-lg border border-zinc-300 text-sm font-medium text-zinc-900 bg-white focus:outline-none focus:ring-2 focus:ring-amber-400 cursor-pointer"
-              >
-                <option value="">Select your name...</option>
-                {activeWaiterNames.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-
-              {/* Quick Select Chips */}
-              <div>
-                <span className="text-[10px] uppercase font-semibold text-zinc-400 block mb-1">
-                  Tap to select your name:
-                </span>
-                <div className="flex flex-wrap gap-1.5">
-                  {activeWaiterNames.map((name) => {
-                    const isSelected = waiterName === name;
-                    return (
-                      <button
-                        key={name}
-                        type="button"
-                        onClick={() => setWaiterName(name)}
-                        className={`text-xs px-2.5 py-1 rounded-md font-medium transition cursor-pointer flex items-center gap-1 ${
-                          isSelected
-                            ? "bg-zinc-900 text-white"
-                            : "bg-white text-zinc-700 hover:bg-zinc-200 border border-zinc-200"
-                        }`}
-                      >
-                        <span>{name}</span>
-                        {isSelected && <Check className="w-3 h-3 text-amber-400" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          )}
+        <div>
+          <label htmlFor="add-items-credential" className="text-xs font-semibold text-zinc-800 block mb-1.5">
+            Waiter PIN <span className="text-red-500">*</span>
+          </label>
+          <input
+            id="add-items-credential"
+            type="password"
+            autoComplete="off"
+            required
+            value={credential}
+            onChange={(event) => setCredential(event.target.value)}
+            disabled={submitting}
+            className="w-full py-2 px-3 rounded-lg border border-zinc-300 text-sm text-zinc-900 bg-white focus:outline-none focus:ring-2 focus:ring-amber-400 disabled:opacity-60"
+          />
         </div>
 
         {/* Menu Selection Area */}
@@ -453,7 +400,7 @@ export default function WaiterAddItemsModal({
         <div className="flex gap-2 pt-2 border-t border-zinc-100">
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             disabled={submitting}
             className="flex-1 py-2.5 rounded-lg border border-zinc-200 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 cursor-pointer"
           >
@@ -462,7 +409,7 @@ export default function WaiterAddItemsModal({
           <button
             type="button"
             onClick={handleSubmit}
-            disabled={submitting || selectedItems.length === 0 || !waiterName.trim() || activeWaiterNames.length === 0}
+            disabled={submitting || selectedItems.length === 0 || credential.length === 0}
             className="flex-1 py-2.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-zinc-900 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shadow-xs"
           >
             {submitting ? (

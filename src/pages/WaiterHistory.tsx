@@ -5,6 +5,7 @@ import type {
 } from "../types/database";
 import { StatusBadge, EmptyState, Spinner } from "../components/ui-bits";
 import { fmtETB } from "../types";
+import { useStore } from "../store/store";
 import WaiterOrderDetail from "./WaiterOrderDetail";
 import {
   getAddisPresetDates,
@@ -50,6 +51,7 @@ import {
 import { toast } from "sonner";
 
 export default function WaiterHistory() {
+  const { session } = useStore();
   const [selectedOrderId, setSelectedOrderId] = useState<number | null>(null);
 
   // Single Unified Filter State (null represents "All" / unselected)
@@ -73,12 +75,14 @@ export default function WaiterHistory() {
   const [totalCount, setTotalCount] = useState(0);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [markingOrderIds, setMarkingOrderIds] = useState<Set<number>>(() => new Set());
 
   // Distinct Waiter Names for Dropdown (from past orders via get_distinct_waiter_names)
   const [waiterNames, setWaiterNames] = useState<string[]>([]);
 
   // Request counter to safely ignore out-of-order responses from rapid filter changes
   const requestIdRef = useRef(0);
+  const markingOrderIdsRef = useRef(new Set<number>());
 
   // Load distinct recorded waiter names on mount
   useEffect(() => {
@@ -130,7 +134,7 @@ export default function WaiterHistory() {
   }, [filters.datePreset, filters.customStartDate, filters.customEndDate]);
 
   // Fetch paginated history from RPC with server-side filters
-  const fetchOrders = useCallback(async () => {
+  const fetchOrders = useCallback(async (silent = false) => {
     // If custom date range is invalid (from > to), do NOT call RPC and bump request counter to invalidate any pending in-flight response
     if (!dateBounds.isValid) {
       requestIdRef.current++;
@@ -141,8 +145,10 @@ export default function WaiterHistory() {
     }
 
     const currentReqId = ++requestIdRef.current;
-    setLoading(true);
-    setErrorMsg(null);
+    if (!silent) {
+      setLoading(true);
+      setErrorMsg(null);
+    }
 
     const offset = (page - 1) * limit;
 
@@ -162,12 +168,13 @@ export default function WaiterHistory() {
       return;
     }
 
-    setLoading(false);
+    if (!silent) setLoading(false);
 
     if (res.error) {
       setErrorMsg(res.error.message);
-      toast.error(`History query failed: ${res.error.message}`);
+      if (!silent) toast.error(`History query failed: ${res.error.message}`);
     } else if (res.data) {
+      setErrorMsg(null);
       setOrders(res.data.orders);
       setTotalCount(res.data.total_count);
     }
@@ -184,6 +191,95 @@ export default function WaiterHistory() {
   useEffect(() => {
     fetchOrders();
   }, [fetchOrders]);
+
+  useEffect(() => {
+    const waiterId = session?.role === "waiter" ? session.staffId : undefined;
+    if (!waiterId) return;
+
+    const refreshSilently = () => {
+      if (document.visibilityState === "visible") void fetchOrders(true);
+    };
+    const unsubscribe = waiterService.subscribeToWaiterUpdates(
+      waiterId,
+      refreshSilently,
+      () => undefined
+    );
+
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const stopPolling = () => {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+    const startPolling = () => {
+      if (!timer) timer = setInterval(refreshSilently, 15000);
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        refreshSilently();
+        startPolling();
+      } else {
+        stopPolling();
+      }
+    };
+
+    if (document.visibilityState === "visible") startPolling();
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      unsubscribe();
+      stopPolling();
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [fetchOrders, session?.role, session?.staffId]);
+
+  const handleMarkOrderReady = async (order: OrderHistorySummary) => {
+    if (markingOrderIdsRef.current.has(order.id)) return;
+    markingOrderIdsRef.current.add(order.id);
+    setMarkingOrderIds((current) => new Set(current).add(order.id));
+
+    try {
+      const result = await waiterService.markOrderReady(order.id);
+      if (result.error) {
+        const code = result.error.code ? ` [${result.error.code}]` : "";
+        toast.error(`Could not mark ${order.order_number} as ready${code}: ${result.error.message}`);
+        if (result.refreshRequired) await fetchOrders(true);
+        return;
+      }
+      if (!result.data) return;
+
+      const nextStatus = result.data.order.order_status;
+      const leavesCurrentFilter =
+        filters.orderStatus !== null && filters.orderStatus !== nextStatus;
+      if (leavesCurrentFilter) {
+        setOrders((current) => current.filter((item) => item.id !== order.id));
+        setTotalCount((current) => Math.max(0, current - 1));
+      } else {
+        setOrders((current) =>
+          current.map((item) =>
+            item.id === order.id ? { ...item, order_status: nextStatus } : item
+          )
+        );
+      }
+
+      if (!result.data.alreadyReady) {
+        toast.success(`${order.order_number} marked ready.`);
+      }
+      if (result.historyWarning) {
+        const code = result.historyWarning.code ? ` [${result.historyWarning.code}]` : "";
+        toast.warning(`Status history was not recorded${code}: ${result.historyWarning.message}`);
+      }
+      void fetchOrders(true);
+    } finally {
+      markingOrderIdsRef.current.delete(order.id);
+      setMarkingOrderIds((current) => {
+        const next = new Set(current);
+        next.delete(order.id);
+        return next;
+      });
+    }
+  };
 
   const totalPages = calculateTotalPages(totalCount, limit);
 
@@ -244,7 +340,7 @@ export default function WaiterHistory() {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={fetchOrders}
+            onClick={() => fetchOrders()}
             className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-200 bg-white text-xs font-semibold text-zinc-700 hover:bg-zinc-50 transition cursor-pointer shadow-xs"
             title="Refresh order history"
           >
@@ -434,7 +530,7 @@ export default function WaiterHistory() {
           <EmptyState message={`Failed to load orders: ${errorMsg}`} />
           <button
             type="button"
-            onClick={fetchOrders}
+            onClick={() => fetchOrders()}
             className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold transition cursor-pointer shrink-0"
           >
             Retry
@@ -535,17 +631,34 @@ export default function WaiterHistory() {
                         {formattedDateTime}
                       </td>
                       <td className="py-3 px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedOrderId(o.id);
-                          }}
-                          className="p-1.5 rounded-md hover:bg-zinc-200 text-zinc-600 hover:text-zinc-900 transition cursor-pointer"
-                          title="View order details"
-                        >
-                          <Eye className="w-4 h-4" />
-                        </button>
+                        <div className="inline-flex items-center gap-1">
+                          {session?.role === "waiter" &&
+                            ["placed", "accepted", "preparing"].includes(o.order_status) && (
+                              <button
+                                type="button"
+                                disabled={markingOrderIds.has(o.id)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleMarkOrderReady(o);
+                                }}
+                                className="px-2 py-1 rounded-md bg-emerald-100 text-emerald-800 hover:bg-emerald-200 disabled:opacity-50 disabled:cursor-not-allowed font-semibold transition cursor-pointer"
+                                aria-label={`Mark ${o.order_number} as Ready`}
+                              >
+                                {markingOrderIds.has(o.id) ? "Marking..." : "Mark as Ready"}
+                              </button>
+                            )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedOrderId(o.id);
+                            }}
+                            className="p-1.5 rounded-md hover:bg-zinc-200 text-zinc-600 hover:text-zinc-900 transition cursor-pointer"
+                            title="View order details"
+                          >
+                            <Eye className="w-4 h-4" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );

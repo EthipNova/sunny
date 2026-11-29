@@ -37,12 +37,17 @@ import {
   type EnrichedOrder,
 } from "../services/cashierService";
 import type { DbBillRequest } from "../types/database";
+import { CHEF_LIVE_STATUSES } from "../utils/chefDisplay";
 
 interface CashierProps {
   onPay: (order: Order) => void;
 }
 
 type QueueTab = "all_active" | "awaiting_payment" | "bill_requests" | "in_kitchen" | "completed";
+
+function isCurrentKitchenStatus(status: string): boolean {
+  return CHEF_LIVE_STATUSES.some((liveStatus) => liveStatus === status);
+}
 
 export default function Cashier({ onPay }: CashierProps) {
   const reduce = useReducedMotion();
@@ -118,12 +123,12 @@ export default function Cashier({ onPay }: CashierProps) {
   // ─── Metrics Calculations (Strictly from Real fetched Supabase data) ───
   const allOrders = orders;
   const pendingOrders = allOrders.filter(
-    (o) => o.payment.status !== "paid" && o.status !== "cancelled"
+    (o) => isCurrentKitchenStatus(o.status) && o.payment.status !== "paid"
   );
   const pendingBillRequests = billRequests.filter((b) => b.status === "pending" || b.status === "requested");
   const unpaidServed = allOrders.filter((o) => o.status === "served" && o.payment.status !== "paid");
-  const inKitchen = allOrders.filter((o) =>
-    ["placed", "accepted", "preparing", "ready"].includes(o.status)
+  const inKitchen = allOrders.filter(
+    (o) => isCurrentKitchenStatus(o.status) && o.payment.status !== "paid"
   );
   const paid = allOrders.filter((o) => o.payment.status === "paid");
 
@@ -137,10 +142,20 @@ export default function Cashier({ onPay }: CashierProps) {
   const filteredOrders = useMemo(() => {
     return allOrders.filter((order) => {
       // 1. Tab filter
-      if (activeTab === "all_active" && (order.payment.status === "paid" || order.status === "cancelled")) return false;
+      if (
+        activeTab === "all_active" &&
+        (!isCurrentKitchenStatus(order.status) || order.payment.status === "paid")
+      ) {
+        return false;
+      }
       if (activeTab === "awaiting_payment" && (order.status !== "served" || order.payment.status === "paid")) return false;
       if (activeTab === "bill_requests" && order.bill.status !== "requested") return false;
-      if (activeTab === "in_kitchen" && !["placed", "accepted", "preparing", "ready"].includes(order.status)) return false;
+      if (
+        activeTab === "in_kitchen" &&
+        (!isCurrentKitchenStatus(order.status) || order.payment.status === "paid")
+      ) {
+        return false;
+      }
       if (activeTab === "completed" && order.payment.status !== "paid") return false;
 
       // 2. Search query filter

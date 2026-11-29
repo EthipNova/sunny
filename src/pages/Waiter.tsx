@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useStore } from "../store/store";
 import { fmtETB, elapsed } from "../types";
 import type {
@@ -81,6 +81,8 @@ export default function Waiter({
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [requestingBill, setRequestingBill] = useState(false);
+  const selectedOrderIdRef = useRef(selectedOrderId);
+  selectedOrderIdRef.current = selectedOrderId;
 
   // Notifications
   const [notifications, setNotifications] = useState<NotificationDb[]>([]);
@@ -95,7 +97,11 @@ export default function Waiter({
     const offset = (targetPage - 1) * pageSize;
 
     try {
-      const [pageRes, totalRes, prepRes, readyRes] = await Promise.all([
+      const selectedDetailPromise =
+        selectedOrderId === null
+          ? Promise.resolve(null)
+          : waiterService.fetchOrderDetail(selectedOrderId);
+      const [pageRes, totalRes, prepRes, readyRes, detailRes] = await Promise.all([
         waiterService.fetchOrderHistoryPage({
           orderStatus: rpcStatus,
           limit: pageSize,
@@ -104,7 +110,17 @@ export default function Waiter({
         waiterService.fetchOrderHistoryPage({ limit: 1, offset: 0 }),
         waiterService.fetchOrderHistoryPage({ orderStatus: "preparing", limit: 1, offset: 0 }),
         waiterService.fetchOrderHistoryPage({ orderStatus: "ready", limit: 1, offset: 0 }),
+        selectedDetailPromise,
       ]);
+
+      if (selectedOrderId !== null && selectedOrderIdRef.current === selectedOrderId) {
+        if (detailRes?.error) {
+          setDetailError(detailRes.error.message);
+        } else if (detailRes?.data) {
+          setSelectedOrderDetail(detailRes.data);
+          setDetailError(null);
+        }
+      }
 
       if (pageRes.error) {
         setDbError(pageRes.error.message);
@@ -137,7 +153,7 @@ export default function Waiter({
         if (notifRes.data) setNotifications(notifRes.data);
       });
     }
-  }, [page, filter, session?.staffId]);
+  }, [page, filter, session?.staffId, selectedOrderId]);
 
   // Handle changing status filter tab
   const handleFilterChange = (newFilter: StatusFilter) => {

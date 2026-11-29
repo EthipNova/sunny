@@ -77,6 +77,71 @@ export interface ServiceResult<T> {
   isDuplicate?: boolean;
 }
 
+interface AddItemsToExistingOrderSuccess {
+  success: true;
+  id: number | string;
+  order_number: string;
+}
+
+type AddItemsToExistingOrderResponse =
+  | AddItemsToExistingOrderSuccess
+  | {
+      success: false;
+      error: string;
+    };
+
+function isAddItemsToExistingOrderResponse(
+  data: unknown
+): data is AddItemsToExistingOrderResponse {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) {
+    return false;
+  }
+
+  const response = data as Record<string, unknown>;
+  if (response.success === false) {
+    return typeof response.error === "string";
+  }
+
+  return (
+    response.success === true &&
+    (typeof response.id === "number" || typeof response.id === "string") &&
+    typeof response.order_number === "string"
+  );
+}
+
+interface OrderReadyError extends Error {
+  code?: string;
+}
+
+interface MarkOrderReadyResult {
+  order: Pick<OrderDb, "id" | "order_status">;
+  alreadyReady: boolean;
+}
+
+interface MarkOrderReadyResponse {
+  data: MarkOrderReadyResult | null;
+  error: OrderReadyError | null;
+  historyWarning?: OrderReadyError | null;
+  refreshRequired?: boolean;
+}
+
+function orderReadyError(message: string, code?: string): OrderReadyError {
+  const error: OrderReadyError = new Error(message);
+  if (code) error.code = code;
+  return error;
+}
+
+function isOrderStatusDb(status: unknown): status is OrderStatusDb {
+  return (
+    status === "placed" ||
+    status === "accepted" ||
+    status === "preparing" ||
+    status === "ready" ||
+    status === "served" ||
+    status === "cancelled"
+  );
+}
+
 export type CreateWaiterOrderMapping =
   | { ok: true; order: OrderDb; duplicate: boolean }
   | { ok: false; error: string; conflict: boolean };
@@ -539,6 +604,152 @@ export const waiterService = {
   },
 
   /**
+   * Mark an eligible order as ready. The database remains authoritative for
+   * whether the authenticated waiter is permitted to make this transition.
+   */
+  async markOrderReady(orderId: number): Promise<MarkOrderReadyResponse> {
+    try {
+      const { data: authData, error: authError } = await supabase.auth.getUser();
+      if (authError) {
+        return { data: null, error: orderReadyError(authError.message, authError.code) };
+      }
+      if (!authData.user) {
+        return { data: null, error: orderReadyError("No authenticated Supabase user is available.") };
+      }
+
+      const { data: current, error: readError } = await supabase
+        .from("orders")
+        .select("id, order_status")
+        .eq("id", orderId)
+        .maybeSingle();
+
+      if (readError) {
+        return { data: null, error: orderReadyError(readError.message, readError.code) };
+      }
+      if (!current) {
+        return {
+          data: null,
+          error: orderReadyError(`Order ${orderId} was not found or is no longer available.`),
+          refreshRequired: true,
+        };
+      }
+
+      const currentStatus = current.order_status;
+      if (!isOrderStatusDb(currentStatus)) {
+        return {
+          data: null,
+          error: orderReadyError(`Order ${orderId} has an unrecognized status.`),
+          refreshRequired: true,
+        };
+      }
+
+      if (currentStatus === "ready" || currentStatus === "served") {
+        return {
+          data: { order: { id: current.id, order_status: currentStatus }, alreadyReady: true },
+          error: null,
+        };
+      }
+      if (currentStatus === "cancelled") {
+        return {
+          data: null,
+          error: orderReadyError(`Order ${orderId} is cancelled and cannot be marked ready.`),
+          refreshRequired: true,
+        };
+      }
+      if (!["placed", "accepted", "preparing"].includes(currentStatus)) {
+        return {
+          data: null,
+          error: orderReadyError(`Order ${orderId} cannot be marked ready from status "${currentStatus}".`),
+          refreshRequired: true,
+        };
+      }
+
+      const { data: updatedRows, error: updateError } = await supabase
+        .from("orders")
+        .update({ order_status: "ready" })
+        .eq("id", orderId)
+        .eq("order_status", currentStatus)
+        .select("id, order_status");
+
+      if (updateError) {
+        return { data: null, error: orderReadyError(updateError.message, updateError.code) };
+      }
+
+      const updated = updatedRows?.[0];
+      if (!updated) {
+        const { data: latest, error: latestError } = await supabase
+          .from("orders")
+          .select("id, order_status")
+          .eq("id", orderId)
+          .maybeSingle();
+
+        if (latestError) {
+          return { data: null, error: orderReadyError(latestError.message, latestError.code) };
+        }
+        if (!latest) {
+          return {
+            data: null,
+            error: orderReadyError(`Order ${orderId} was not found or is no longer available.`),
+            refreshRequired: true,
+          };
+        }
+        if (latest.order_status === "cancelled") {
+          return {
+            data: null,
+            error: orderReadyError(`Order ${orderId} is cancelled and cannot be marked ready.`),
+            refreshRequired: true,
+          };
+        }
+        if (latest.order_status === "ready" || latest.order_status === "served") {
+          return {
+            data: {
+              order: { id: latest.id, order_status: latest.order_status },
+              alreadyReady: true,
+            },
+            error: null,
+          };
+        }
+        return {
+          data: null,
+          error: orderReadyError(`Order ${orderId} changed before it could be marked ready.`),
+          refreshRequired: true,
+        };
+      }
+      if (updated.order_status !== "ready") {
+        return {
+          data: null,
+          error: orderReadyError(`Order ${orderId} did not return ready status after the update.`),
+          refreshRequired: true,
+        };
+      }
+
+      const { error: historyError } = await supabase.from("order_status_history").insert({
+        order_id: orderId,
+        previous_status: currentStatus,
+        new_status: "ready",
+        changed_by: authData.user.id,
+        notes: "Marked ready by waiter.",
+      });
+
+      return {
+        data: {
+          order: { id: updated.id, order_status: "ready" },
+          alreadyReady: false,
+        },
+        error: null,
+        historyWarning: historyError
+          ? orderReadyError(historyError.message, historyError.code)
+          : null,
+      };
+    } catch (err: unknown) {
+      return {
+        data: null,
+        error: orderReadyError(err instanceof Error ? err.message : String(err)),
+      };
+    }
+  },
+
+  /**
    * Cancel an order with required reason (only if eligible)
    */
   async cancelOrder(
@@ -777,41 +988,51 @@ export const waiterService = {
   },
 
   /**
-   * Add new line items to an existing placed & unpaid order
+   * Add new line items to an existing order after server-side PIN verification.
    */
   async addItemsToOrder(
     orderId: number,
     items: AddItemPayload[],
-    waiterName: string
-  ): Promise<ServiceResult<OrderDb>> {
+    credential: string
+  ): Promise<ServiceResult<AddItemsToExistingOrderSuccess>> {
     if (!items || items.length === 0) {
       return { data: null, error: new Error("Must select at least one item to add.") };
     }
-    if (!waiterName || waiterName.trim() === "") {
-      return { data: null, error: new Error("Please enter your name to add items.") };
+    if (credential.length === 0) {
+      return { data: null, error: new Error("Enter your PIN to add items.") };
     }
 
     try {
       const rpcItems = items.map((i) => ({
         menu_item_id: i.menuItemId,
         quantity: i.quantity,
-        special_instructions: i.specialInstructions || null,
+        special_instructions: i.specialInstructions?.trim() || null,
       }));
 
-      const { data, error } = await supabase.rpc("add_items_to_waiter_order", {
+      const { data, error } = await supabase.rpc("add_items_to_existing_order", {
         p_order_id: orderId,
         p_items: rpcItems,
-        p_waiter_name: waiterName.trim(),
+        p_credential: credential,
       });
 
       if (error) {
         hasRlsError = error.code === "42501";
         lastErrorMessage = error.message;
-        console.warn("[waiterService.addItemsToOrder] RPC error:", error.message);
         return { data: null, error: new Error(error.message), isRlsBlocked: hasRlsError };
       }
 
-      return { data: data as OrderDb, error: null };
+      if (!isAddItemsToExistingOrderResponse(data)) {
+        return {
+          data: null,
+          error: new Error("Invalid response received from the item addition service."),
+        };
+      }
+
+      if (data.success === false) {
+        return { data: null, error: new Error(data.error) };
+      }
+
+      return { data, error: null };
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       return { data: null, error: new Error(msg), isRlsBlocked: true };

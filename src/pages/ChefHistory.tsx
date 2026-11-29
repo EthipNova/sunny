@@ -42,11 +42,14 @@ export default function ChefHistory() {
   const reqIdRef = useRef(0);
   const pageRef = useRef(page);
   pageRef.current = page;
+  const latestHistorySnapshotRef = useRef<string | null>(null);
 
-  const loadHistory = useCallback(async () => {
+  const loadHistory = useCallback(async (silent = false) => {
     const reqId = ++reqIdRef.current;
-    setLoading(true);
-    setError(null);
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
 
     try {
       const result = await fetchChefOrderHistoryPage({
@@ -56,14 +59,20 @@ export default function ChefHistory() {
       });
       if (reqId !== reqIdRef.current) return;
       setHistoryData(result);
+      setError(null);
       setNewOrdersAvailable(false);
+      if (page === 0) {
+        latestHistorySnapshotRef.current = `${result.total_count}:${result.orders
+          .map((order) => `${order.id}:${order.order_status}`)
+          .join(",")}`;
+      }
     } catch (err: unknown) {
       if (reqId !== reqIdRef.current) return;
       const message =
         err instanceof Error ? err.message : "Failed to fetch chef order history.";
       setError(message);
     } finally {
-      if (reqId === reqIdRef.current) {
+      if (!silent && reqId === reqIdRef.current) {
         setLoading(false);
       }
     }
@@ -80,7 +89,7 @@ export default function ChefHistory() {
     const unsubscribe = subscribeChefHistory(
       () => {
         if (pageRef.current === 0) {
-          void loadHistoryRef.current();
+          void loadHistoryRef.current(true);
         } else {
           setNewOrdersAvailable(true);
         }
@@ -95,6 +104,62 @@ export default function ChefHistory() {
       unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    if (realtimeState === "subscribed") return;
+
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const stopPolling = () => {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+    const pollHistory = async () => {
+      if (document.visibilityState !== "visible") return;
+      if (pageRef.current === 0) {
+        await loadHistoryRef.current(true);
+        return;
+      }
+
+      try {
+        const latest = await fetchChefOrderHistoryPage({
+          range,
+          page: 0,
+          pageSize: CHEF_HISTORY_PAGE_SIZE,
+        });
+        const snapshot = `${latest.total_count}:${latest.orders
+          .map((order) => `${order.id}:${order.order_status}`)
+          .join(",")}`;
+        if (
+          latestHistorySnapshotRef.current !== null &&
+          snapshot !== latestHistorySnapshotRef.current
+        ) {
+          setNewOrdersAvailable(true);
+        }
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : "Failed to fetch chef order history.");
+      }
+    };
+    const startPolling = () => {
+      if (!timer) timer = setInterval(() => void pollHistory(), 15000);
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void pollHistory();
+        startPolling();
+      } else {
+        stopPolling();
+      }
+    };
+
+    if (document.visibilityState === "visible") startPolling();
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      stopPolling();
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [range, realtimeState]);
 
   const handleRangeChange = (nextRange: ChefHistoryRange) => {
     setRange(nextRange);
@@ -138,7 +203,7 @@ export default function ChefHistory() {
                 ? "Realtime Connected"
                 : realtimeState === "connecting"
                   ? "Connecting..."
-                  : "Manual / On Refresh"}
+                  : "Auto-Refresh (15s)"}
             </span>
           </div>
           {historyData && !historyData.rpcMissing && (

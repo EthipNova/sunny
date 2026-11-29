@@ -165,6 +165,34 @@ async function fetchAllPaymentsPaginated(): Promise<ReportPaymentRow[]> {
 }
 
 export class AdminReportsService {
+  static subscribeToUpdates(
+    onUpdate: () => void,
+    onConnectionChange: (connected: boolean) => void
+  ): () => void {
+    const channel = supabase
+      .channel("admin-reports-sync")
+      .on("postgres_changes", { event: "*", schema: "public", table: "orders" }, onUpdate)
+      .on("postgres_changes", { event: "*", schema: "public", table: "order_items" }, onUpdate)
+      .on("postgres_changes", { event: "*", schema: "public", table: "payments" }, onUpdate)
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "order_status_history" },
+        onUpdate
+      )
+      .on("postgres_changes", { event: "*", schema: "public", table: "menu_items" }, onUpdate)
+      .subscribe((status) => {
+        if (status === "SUBSCRIBED") {
+          onConnectionChange(true);
+        } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+          onConnectionChange(false);
+        }
+      });
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }
+
   /**
    * Fetch all real-time reporting data from Supabase tables:
    * public.orders (+ order_items) with full pagination, public.payments,
