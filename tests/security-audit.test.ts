@@ -34,8 +34,9 @@ import fs from "fs";
 // 1. Read environment configuration
 let url = process.env.VITE_SUPABASE_URL;
 let anonKey = process.env.VITE_SUPABASE_ANON_KEY;
+let testWaiterPin = process.env.TEST_WAITER_PIN;
 
-if (!url || !anonKey) {
+if (!url || !anonKey || !testWaiterPin) {
   try {
     const envContent = fs.readFileSync(".env", "utf-8");
     envContent.split("\n").forEach((line) => {
@@ -45,8 +46,9 @@ if (!url || !anonKey) {
       if (eqIdx !== -1) {
         const k = trimmed.slice(0, eqIdx).trim();
         const v = trimmed.slice(eqIdx + 1).trim();
-        if (k === "VITE_SUPABASE_URL") url = v;
-        if (k === "VITE_SUPABASE_ANON_KEY") anonKey = v;
+        if (k === "VITE_SUPABASE_URL" && !url) url = v;
+        if (k === "VITE_SUPABASE_ANON_KEY" && !anonKey) anonKey = v;
+        if (k === "TEST_WAITER_PIN" && !testWaiterPin) testWaiterPin = v;
       }
     });
   } catch (err) {
@@ -69,7 +71,7 @@ function createRoleClient(): SupabaseClient {
   });
 }
 
-type TestStatus = "PASSED" | "FAILED" | "BLOCKED" | "NOT RUN";
+type TestStatus = "PASSED" | "FAILED" | "BLOCKED" | "SKIPPED" | "NOT RUN";
 
 interface ScenarioResult {
   id: number;
@@ -88,6 +90,8 @@ function recordResult(id: number, title: string, category: string, status: TestS
       ? "\x1b[32m[PASS]\x1b[0m"
       : status === "FAILED"
       ? "\x1b[31m[FAIL]\x1b[0m"
+      : status === "SKIPPED"
+      ? "\x1b[33m[SKIPPED]\x1b[0m"
       : "\x1b[33m[BLOCKED]\x1b[0m";
   console.log(`${color} Scenario ${id}: ${title}`);
   console.log(`       Category: ${category}`);
@@ -187,16 +191,23 @@ async function runRealSecurityAudit() {
   try {
     // Setup: Create a controlled test order via Waiter RPC
     // Note: p_waiter_name requires a matching active entry in public.waiter_names ('Henok Lema')
-    const { data: orderData, error: orderErr } = await waiterClient.rpc("create_waiter_order", {
-      p_order_type: "dine_in",
-      p_table_id: testTableId,
-      p_items: [{ menu_item_id: 1, quantity: 1, special_instructions: "Security Test" }],
-      p_notes: "Automated Security Audit Test Order",
-      p_waiter_name: "Henok Lema",
-    });
+    // Read PIN strictly from TEST_WAITER_PIN env variable; never submit a wrong PIN against a real waiter name.
+    if (testWaiterPin && testWaiterPin.trim()) {
+      const { data: orderData, error: orderErr } = await waiterClient.rpc("create_waiter_order", {
+        p_order_type: "dine_in",
+        p_table_id: testTableId,
+        p_items: [{ menu_item_id: 1, quantity: 1, special_instructions: "Security Test" }],
+        p_notes: "Automated Security Audit Test Order",
+        p_waiter_name: "Henok Lema",
+        p_credential: testWaiterPin.trim(),
+        p_client_request_id: crypto.randomUUID(),
+      });
 
-    if (!orderErr && orderData?.id) {
-      testOrderId = orderData.id;
+      if (!orderErr && orderData?.success !== false && orderData?.id) {
+        testOrderId = orderData.id;
+      }
+    } else {
+      console.log("\x1b[33m[SKIPPED]\x1b[0m Order setup against 'Henok Lema': TEST_WAITER_PIN env variable is not set (never submit wrong PIN against a real waiter name).");
     }
 
     // ── Scenario 1: Staff Self-Promotion Prevention ──
@@ -440,6 +451,11 @@ async function runRealSecurityAudit() {
       p_order_type: "takeaway",
       p_table_id: null,
       p_items: [{ menu_item_id: 1, quantity: 1 }],
+      p_notes: "",
+      p_waiter_id: null,
+      p_waiter_name: "ZZ_NONEXISTENT_SECURITY_TEST",
+      p_credential: "000000",
+      p_client_request_id: null,
     });
 
     if (s9Err) {
@@ -513,9 +529,10 @@ function printSummary() {
   console.log("=======================================================================");
   const passed = results.filter((r) => r.status === "PASSED").length;
   const failed = results.filter((r) => r.status === "FAILED").length;
+  const skipped = results.filter((r) => r.status === "SKIPPED").length;
   const blocked = results.filter((r) => r.status === "BLOCKED" || r.status === "NOT RUN").length;
 
-  console.log(`Total Scenarios: ${results.length} | PASSED: ${passed} | FAILED: ${failed} | BLOCKED/NOT RUN: ${blocked}\n`);
+  console.log(`Total Scenarios: ${results.length} | PASSED: ${passed} | FAILED: ${failed} | SKIPPED: ${skipped} | BLOCKED/NOT RUN: ${blocked}\n`);
 
   results.forEach((r) => {
     const padId = String(r.id).padStart(2, " ");

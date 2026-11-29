@@ -7,7 +7,15 @@
 
 import { SEED_MENU, SEED_STAFF } from "../src/data/seed.ts";
 import type { OrderType, TableStatus } from "../src/types/database.ts";
-import { waiterService } from "../src/services/waiterService.ts";
+import { waiterService, mapCreateWaiterOrderResult } from "../src/services/waiterService.ts";
+import {
+  createInitialPinModalState,
+  openPinModalState,
+  closePinModalState,
+  beginPinSubmitState,
+  finishPinSubmitSuccess,
+  finishPinSubmitFailure,
+} from "../src/utils/waiterPinModal.ts";
 
 let passed = 0;
 let failed = 0;
@@ -616,6 +624,130 @@ async function runWaiterTests() {
   assert(typeof unsubscribe === "function", "subscribeToWaiterUpdates returns cleanup unsubscribe function");
   unsubscribe();
   assert(true, "realtime subscription cleans up properly without leak");
+
+  console.log("\n--- 11. Waiter Credential Response Mapping & PIN Modal State ---");
+
+  // mapCreateWaiterOrderResult tests
+  const mappedSuccess = mapCreateWaiterOrderResult({
+    success: true,
+    duplicate: false,
+    id: 101,
+    order_number: "SB-10101",
+    order_type: "dine_in",
+    order_status: "placed",
+    payment_status: "unpaid",
+    waiter_id: "w1",
+    table_id: null,
+    subtotal: 240,
+    total_amount: 300,
+    created_at: "2026-11-29T00:00:00Z",
+  });
+  assert(
+    mappedSuccess.ok === true && mappedSuccess.duplicate === false && mappedSuccess.order.id === 101,
+    "mapCreateWaiterOrderResult treats success=true as success"
+  );
+
+  const mappedDuplicate = mapCreateWaiterOrderResult({
+    success: true,
+    duplicate: true,
+    id: 101,
+    order_number: "SB-10101",
+    order_type: "dine_in",
+    order_status: "placed",
+    payment_status: "unpaid",
+    waiter_id: "w1",
+    table_id: null,
+    subtotal: 240,
+    total_amount: 300,
+    created_at: "2026-11-29T00:00:00Z",
+  });
+  assert(
+    mappedDuplicate.ok === true && mappedDuplicate.duplicate === true && mappedDuplicate.order.id === 101,
+    "mapCreateWaiterOrderResult treats duplicate=true as success"
+  );
+
+  const mappedAuthFail = mapCreateWaiterOrderResult({
+    success: false,
+    error: "Incorrect waiter credential or account unavailable",
+    locked: false,
+  });
+  assert(
+    mappedAuthFail.ok === false && mappedAuthFail.conflict === false && mappedAuthFail.error === "Incorrect waiter credential or account unavailable",
+    "mapCreateWaiterOrderResult maps success=false to generic credential error"
+  );
+
+  const mappedConflict = mapCreateWaiterOrderResult({
+    success: false,
+    error: "Idempotency conflict: request ID already associated with another staff attribution.",
+    conflict: true,
+  });
+  assert(
+    mappedConflict.ok === false && mappedConflict.conflict === true && mappedConflict.error.includes("Idempotency conflict"),
+    "mapCreateWaiterOrderResult maps conflict=true to idempotency conflict error"
+  );
+
+  // PIN modal state lifecycle tests
+  let seqIdCounter = 0;
+  const deterministicGen = () => `req-uuid-${++seqIdCounter}`;
+
+  const initModal = createInitialPinModalState();
+  assert(!initModal.open && initModal.pin === "" && initModal.clientRequestId === null, "Initial modal state is closed and clean");
+
+  const openedModal = openPinModalState(deterministicGen);
+  assert(
+    openedModal.open && openedModal.pin === "" && openedModal.clientRequestId === "req-uuid-1",
+    "openPinModalState assigns single request ID per submission attempt"
+  );
+
+  const typedModal = { ...openedModal, pin: "829401" };
+  const shortPinCheck = beginPinSubmitState({ ...openedModal, pin: "123" }, deterministicGen);
+  assert("validationError" in shortPinCheck, "beginPinSubmitState rejects PINs shorter than 6 digits");
+
+  const submitStep = beginPinSubmitState(typedModal, deterministicGen);
+  assert(!("validationError" in submitStep), "beginPinSubmitState accepts 6+ digit PIN");
+  if (!("validationError" in submitStep)) {
+    assert(
+      submitStep.pinToSend === "829401" &&
+      submitStep.nextState.pin === "" &&
+      submitStep.nextState.submitting === true &&
+      submitStep.requestId === "req-uuid-1",
+      "beginPinSubmitState clears PIN immediately from state, sets submitting=true, and preserves request ID"
+    );
+
+    // Concurrent close/submit must be blocked while submitting=true
+    const closedWhileSubmitting = closePinModalState(submitStep.nextState);
+    assert(closedWhileSubmitting.open === true && closedWhileSubmitting.submitting === true, "Cannot close modal while request is in flight");
+    const doubleSubmitCheck = beginPinSubmitState({ ...submitStep.nextState, pin: "829401" }, deterministicGen);
+    assert("validationError" in doubleSubmitCheck, "Cannot double-submit while request is in flight");
+
+    // On generic auth failure: PIN remains cleared, submitting resets, request ID preserved for retry
+    const afterFail = finishPinSubmitFailure(submitStep.nextState, "Incorrect waiter credential or account unavailable", false, deterministicGen);
+    assert(
+      afterFail.pin === "" && afterFail.submitting === false && afterFail.error !== null && afterFail.clientRequestId === "req-uuid-1",
+      "finishPinSubmitFailure clears PIN, sets error, unlocks buttons, and keeps attempt request ID"
+    );
+
+    // On conflict failure: rotates request ID
+    const afterConflict = finishPinSubmitFailure(submitStep.nextState, "Idempotency conflict", true, deterministicGen);
+    assert(
+      afterConflict.pin === "" && afterConflict.submitting === false && afterConflict.clientRequestId === "req-uuid-2",
+      "finishPinSubmitFailure rotates request ID on idempotency conflict"
+    );
+
+    // On close: resets state completely
+    const afterClose = closePinModalState({ ...afterFail, pin: "999999" });
+    assert(
+      afterClose.open === false && afterClose.pin === "" && afterClose.clientRequestId === null && afterClose.error === null,
+      "closePinModalState wipes PIN, error, and request ID"
+    );
+
+    // On success: resets state completely
+    const afterSuccess = finishPinSubmitSuccess(submitStep.nextState);
+    assert(
+      afterSuccess.open === false && afterSuccess.pin === "" && afterSuccess.clientRequestId === null && afterSuccess.submitting === false,
+      "finishPinSubmitSuccess closes modal and wipes PIN and request ID"
+    );
+  }
 
   console.log("\n==============================================================");
   console.log(`Waiter Module Refinement Tests Finished: ${passed} Passed, ${failed} Failed`);

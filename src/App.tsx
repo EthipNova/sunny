@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useNavigate } from "react-router-dom";
 import { StoreProvider, useStore } from "./store/store";
 import Login from "./components/Login";
 import Shell from "./components/Shell";
@@ -7,6 +7,7 @@ import Waiter from "./pages/Waiter";
 import WaiterForm from "./pages/WaiterForm";
 import WaiterHistory from "./pages/WaiterHistory";
 import Chef from "./pages/Chef";
+import ChefHistory from "./pages/ChefHistory";
 import Cashier from "./pages/Cashier";
 import CashierPayment from "./pages/CashierPayment";
 import Admin from "./pages/Admin";
@@ -62,11 +63,15 @@ function WaiterPage() {
   );
 }
 
-function ChefPage() {
-  const nav = [{ label: "Kitchen Display", active: true, onClick: () => {} }];
+function ChefPage({ view }: { view: "live" | "history" }) {
+  const navigate = useNavigate();
+  const nav = [
+    { label: "Current Orders", active: view === "live", onClick: () => navigate("/chef") },
+    { label: "Order History", active: view === "history", onClick: () => navigate("/chef/history") },
+  ];
   return (
     <Shell nav={nav}>
-      <Chef />
+      {view === "live" ? <Chef /> : <ChefHistory />}
     </Shell>
   );
 }
@@ -118,7 +123,15 @@ function App() {
             path="/chef"
             element={
               <ProtectedRoute allowedRole="chef">
-                <ChefPage />
+                <ChefPage view="live" />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/chef/history"
+            element={
+              <ProtectedRoute allowedRole="chef">
+                <ChefPage view="history" />
               </ProtectedRoute>
             }
           />

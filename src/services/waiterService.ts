@@ -17,6 +17,8 @@ import type {
   OrderDetailResult,
   HistoryFilterParams,
   AddItemPayload,
+  CreateWaiterOrderParams,
+  CreateWaiterOrderResponse,
 } from "../types/database.ts";
 
 export interface ActiveWaiterSummary {
@@ -27,6 +29,8 @@ export interface ActiveWaiterSummary {
 export interface CreateOrderParams {
   waiterId?: string;
   waiterName: string;
+  credential: string;
+  clientRequestId?: string;
   orderType: OrderType;
   tableId?: number | null;
   tableNumber?: string;
@@ -69,6 +73,63 @@ export interface ServiceResult<T> {
   data: T | null;
   error: Error | null;
   isRlsBlocked?: boolean;
+  isConflict?: boolean;
+  isDuplicate?: boolean;
+}
+
+export type CreateWaiterOrderMapping =
+  | { ok: true; order: OrderDb; duplicate: boolean }
+  | { ok: false; error: string; conflict: boolean };
+
+/**
+ * Pure mapper for the create_waiter_order structured JSONB contract.
+ * - success === false & conflict === true -> idempotency conflict error
+ * - success === false -> generic credential failure message
+ * - success === true (with or without duplicate: true) -> treated as success
+ */
+export function mapCreateWaiterOrderResult(data: unknown): CreateWaiterOrderMapping {
+  if (!data || typeof data !== "object") {
+    return {
+      ok: false,
+      error: "Empty response received from order service.",
+      conflict: false,
+    };
+  }
+
+  const res = data as Partial<CreateWaiterOrderResponse>;
+
+  if (res.success === false) {
+    if ("conflict" in res && res.conflict) {
+      return {
+        ok: false,
+        error:
+          res.error ||
+          "Idempotency conflict: request ID already associated with another staff attribution.",
+        conflict: true,
+      };
+    }
+
+    return {
+      ok: false,
+      error: res.error || "Incorrect waiter credential or account unavailable",
+      conflict: false,
+    };
+  }
+
+  const order = res as OrderDb & { duplicate?: boolean };
+  if (!order.id) {
+    return {
+      ok: false,
+      error: "Order creation returned an unexpected response.",
+      conflict: false,
+    };
+  }
+
+  return {
+    ok: true,
+    order,
+    duplicate: Boolean(order.duplicate),
+  };
 }
 
 // Track Supabase communication status
@@ -331,6 +392,12 @@ export const waiterService = {
       return { data: null, error: new Error("Please enter a waiter name to record the order.") };
     }
 
+    if (!params.credential || params.credential.trim() === "") {
+      return { data: null, error: new Error("Please enter your waiter PIN to record the order.") };
+    }
+
+    const clientRequestId = params.clientRequestId || crypto.randomUUID();
+
     try {
       const rpcItems = params.items.map((i) => ({
         menu_item_id: i.menuItemId,
@@ -338,14 +405,18 @@ export const waiterService = {
         special_instructions: i.specialInstructions || null,
       }));
 
-      const { data, error } = await supabase.rpc("create_waiter_order", {
+      const rpcPayload: CreateWaiterOrderParams = {
         p_order_type: params.orderType,
         p_table_id: null,
         p_items: rpcItems,
         p_notes: params.notes || "",
         p_waiter_id: null,
         p_waiter_name: params.waiterName.trim(),
-      });
+        p_credential: params.credential,
+        p_client_request_id: clientRequestId,
+      };
+
+      const { data, error } = await supabase.rpc("create_waiter_order", rpcPayload);
 
       if (error) {
         hasRlsError = error.code === "42501";
@@ -354,8 +425,23 @@ export const waiterService = {
         return { data: null, error: new Error(error.message), isRlsBlocked: hasRlsError };
       }
 
+      const mapped = mapCreateWaiterOrderResult(data);
+      if ("error" in mapped) {
+        hasRlsError = false;
+        lastErrorMessage = mapped.error;
+        return {
+          data: null,
+          error: new Error(mapped.error),
+          isConflict: mapped.conflict,
+        };
+      }
+
       hasRlsError = false;
-      return { data: data as OrderDb, error: null };
+      return {
+        data: mapped.order,
+        error: null,
+        isDuplicate: mapped.duplicate,
+      };
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       hasRlsError = true;

@@ -101,6 +101,7 @@ export interface OrderDb {
   tax_amount?: number;
   service_charge?: number;
   total_amount: number;
+  client_request_id?: string | null;
   created_at: string;
   updated_at?: string;
   // Joined relations
@@ -458,3 +459,35 @@ export interface AddItemPayload {
   quantity: number;
   specialInstructions?: string;
 }
+
+export interface CreateWaiterOrderParams {
+  p_order_type: OrderType;
+  p_table_id: number | null;
+  p_items: {
+    menu_item_id: number;
+    quantity: number;
+    special_instructions?: string | null;
+  }[];
+  p_notes?: string;
+  p_waiter_id?: string | null;
+  p_waiter_name: string;
+  p_credential: string;
+  p_client_request_id?: string | null;
+}
+
+export interface CreateWaiterOrderSuccessResponse extends OrderDb {
+  success: true;
+  duplicate?: boolean;
+  order_id?: number;
+}
+
+export interface CreateWaiterOrderFailureResponse {
+  success: false;
+  error: string;
+  locked?: boolean;
+  conflict?: boolean;
+}
+
+export type CreateWaiterOrderResponse =
+  | CreateWaiterOrderSuccessResponse
+  | CreateWaiterOrderFailureResponse;

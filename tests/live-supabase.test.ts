@@ -13,8 +13,9 @@ import fs from "fs";
 // Read environment variables
 let url = process.env.VITE_SUPABASE_URL;
 let anonKey = process.env.VITE_SUPABASE_ANON_KEY;
+let testWaiterPin = process.env.TEST_WAITER_PIN;
 
-if (!url || !anonKey) {
+if (!url || !anonKey || !testWaiterPin) {
   try {
     const envContent = fs.readFileSync(".env", "utf-8");
     envContent.split("\n").forEach((line) => {
@@ -24,8 +25,9 @@ if (!url || !anonKey) {
       if (eqIdx !== -1) {
         const k = trimmed.slice(0, eqIdx).trim();
         const v = trimmed.slice(eqIdx + 1).trim();
-        if (k === "VITE_SUPABASE_URL") url = v;
-        if (k === "VITE_SUPABASE_ANON_KEY") anonKey = v;
+        if (k === "VITE_SUPABASE_URL" && !url) url = v;
+        if (k === "VITE_SUPABASE_ANON_KEY" && !anonKey) anonKey = v;
+        if (k === "TEST_WAITER_PIN" && !testWaiterPin) testWaiterPin = v;
       }
     });
   } catch (err) {
@@ -49,7 +51,7 @@ interface VerificationResult {
   step: number;
   description: string;
   verified: boolean;
-  status: "VERIFIED" | "NOT VERIFIED";
+  status: "VERIFIED" | "NOT VERIFIED" | "SKIPPED";
   details: string;
 }
 
@@ -66,6 +68,18 @@ function recordResult(step: number, description: string, verified: boolean, deta
   const tag = verified ? "\x1b[32m[VERIFIED]\x1b[0m" : "\x1b[33m[NOT VERIFIED]\x1b[0m";
   console.log(`${tag} Step ${step}: ${description}`);
   console.log(`         Details: ${details}\n`);
+}
+
+function recordSkip(step: number, description: string, details: string) {
+  results.push({
+    step,
+    description,
+    verified: false,
+    status: "SKIPPED",
+    details,
+  });
+  console.log(`\x1b[33m[SKIPPED]\x1b[0m Step ${step}: ${description}`);
+  console.log(`          Details: ${details}\n`);
 }
 
 async function runLiveTests() {
@@ -210,34 +224,52 @@ async function runLiveTests() {
 
   // 6. Create a dine-in order via atomic RPC create_waiter_order
   // Note: p_waiter_name requires a matching active entry in public.waiter_names (e.g. 'Henok Lema')
+  // PIN is read strictly from TEST_WAITER_PIN env variable; never submit a wrong/dummy PIN against a real waiter name.
   console.log("--- 6. Create Dine-in Order via RPC ---");
   const targetTable = testTableId || 1;
-  const { data: rpcOrderData, error: rpcOrderError } = await supabase.rpc("create_waiter_order", {
-    p_order_type: "dine_in",
-    p_table_id: targetTable,
-    p_items: [
-      { menu_item_id: 1, quantity: 2, special_instructions: "Extra sauce" },
-      { menu_item_id: 7, quantity: 1, special_instructions: "Crispy" },
-    ],
-    p_notes: "Live integration test dine-in order",
-    p_waiter_name: "Henok Lema",
-  });
-
-  if (rpcOrderError) {
-    recordResult(
+  if (!testWaiterPin || !testWaiterPin.trim()) {
+    recordSkip(
       6,
       "Create a dine-in order via create_waiter_order RPC",
-      false,
-      `RPC error: ${rpcOrderError.code} - ${rpcOrderError.message}`
+      "SKIPPED: TEST_WAITER_PIN environment variable is not set. Never submitting an unverified/wrong PIN against a real waiter name."
     );
   } else {
-    createdOrderId = rpcOrderData?.id;
-    recordResult(
-      6,
-      "Create a dine-in order via create_waiter_order RPC",
-      true,
-      `Order created: ${rpcOrderData?.order_number} (ID: ${createdOrderId}) with total ETB ${rpcOrderData?.total_amount}`
-    );
+    const { data: rpcOrderData, error: rpcOrderError } = await supabase.rpc("create_waiter_order", {
+      p_order_type: "dine_in",
+      p_table_id: targetTable,
+      p_items: [
+        { menu_item_id: 1, quantity: 2, special_instructions: "Extra sauce" },
+        { menu_item_id: 7, quantity: 1, special_instructions: "Crispy" },
+      ],
+      p_notes: "Live integration test dine-in order",
+      p_waiter_name: "Henok Lema",
+      p_credential: testWaiterPin.trim(),
+      p_client_request_id: crypto.randomUUID(),
+    });
+
+    if (rpcOrderError) {
+      recordResult(
+        6,
+        "Create a dine-in order via create_waiter_order RPC",
+        false,
+        `RPC error: ${rpcOrderError.code} - ${rpcOrderError.message}`
+      );
+    } else if (rpcOrderData?.success === false) {
+      recordResult(
+        6,
+        "Create a dine-in order via create_waiter_order RPC",
+        false,
+        `Credential/submission rejected: ${rpcOrderData.error}`
+      );
+    } else {
+      createdOrderId = rpcOrderData?.id;
+      recordResult(
+        6,
+        "Create a dine-in order via create_waiter_order RPC",
+        true,
+        `Order created: ${rpcOrderData?.order_number} (ID: ${createdOrderId}) with total ETB ${rpcOrderData?.total_amount}`
+      );
+    }
   }
 
   // 7. Verify order exists in Supabase orders table
@@ -352,25 +384,37 @@ async function runLiveTests() {
 
   // 11. Create a takeaway order and verify null table
   console.log("--- 11. Create Takeaway Order ---");
-  const { data: takeawayOrder, error: takeawayError } = await supabase.rpc("create_waiter_order", {
-    p_order_type: "takeaway",
-    p_table_id: null,
-    p_items: [{ menu_item_id: 1, quantity: 1 }],
-    p_notes: "Live test takeaway",
-    p_waiter_name: "Henok Lema",
-  });
-
-  if (takeawayError) {
-    recordResult(11, "Create takeaway order with null table", false, `Takeaway error: ${takeawayError.message}`);
-  } else if (takeawayOrder && takeawayOrder.table_id === null) {
-    recordResult(
+  if (!testWaiterPin || !testWaiterPin.trim()) {
+    recordSkip(
       11,
       "Create takeaway order with null table",
-      true,
-      `Takeaway order ${takeawayOrder.order_number} verified with table_id = null`
+      "SKIPPED: TEST_WAITER_PIN environment variable is not set. Never submitting an unverified/wrong PIN against a real waiter name."
     );
   } else {
-    recordResult(11, "Create takeaway order with null table", false, "table_id was not null");
+    const { data: takeawayOrder, error: takeawayError } = await supabase.rpc("create_waiter_order", {
+      p_order_type: "takeaway",
+      p_table_id: null,
+      p_items: [{ menu_item_id: 1, quantity: 1 }],
+      p_notes: "Live test takeaway",
+      p_waiter_name: "Henok Lema",
+      p_credential: testWaiterPin.trim(),
+      p_client_request_id: crypto.randomUUID(),
+    });
+
+    if (takeawayError) {
+      recordResult(11, "Create takeaway order with null table", false, `Takeaway error: ${takeawayError.message}`);
+    } else if (takeawayOrder?.success === false) {
+      recordResult(11, "Create takeaway order with null table", false, `Submission rejected: ${takeawayOrder.error}`);
+    } else if (takeawayOrder && takeawayOrder.table_id === null) {
+      recordResult(
+        11,
+        "Create takeaway order with null table",
+        true,
+        `Takeaway order ${takeawayOrder.order_number} verified with table_id = null`
+      );
+    } else {
+      recordResult(11, "Create takeaway order with null table", false, "table_id was not null");
+    }
   }
 
   // 12. Edit an eligible order via modify_waiter_order RPC
@@ -512,9 +556,10 @@ async function runLiveTests() {
   console.log("\n=======================================================================");
   console.log("FINAL LIVE DATABASE INTEGRATION VERIFICATION REPORT");
   console.log("=======================================================================");
-  const verifiedCount = results.filter((r) => r.verified).length;
-  const notVerifiedCount = results.filter((r) => !r.verified).length;
-  console.log(`Total Checks: ${results.length} | Verified: ${verifiedCount} | Not Verified: ${notVerifiedCount}\n`);
+  const verifiedCount = results.filter((r) => r.status === "VERIFIED").length;
+  const skippedCount = results.filter((r) => r.status === "SKIPPED").length;
+  const notVerifiedCount = results.filter((r) => r.status === "NOT VERIFIED").length;
+  console.log(`Total Checks: ${results.length} | Verified: ${verifiedCount} | Skipped: ${skippedCount} | Not Verified: ${notVerifiedCount}\n`);
 
   results.forEach((r) => {
     const padStep = String(r.step).padStart(2, " ");

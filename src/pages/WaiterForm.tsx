@@ -3,6 +3,14 @@ import { useStore } from "../store/store";
 import { fmtETB } from "../types";
 import type { OrderType, MenuCategoryDb, MenuItemDb } from "../types/database";
 import { waiterService } from "../services/waiterService";
+import {
+  createInitialPinModalState,
+  openPinModalState,
+  closePinModalState,
+  beginPinSubmitState,
+  finishPinSubmitSuccess,
+  finishPinSubmitFailure,
+} from "../utils/waiterPinModal";
 import { motion, useReducedMotion } from "framer-motion";
 import {
   Plus,
@@ -16,6 +24,9 @@ import {
   ChatText,
   SpinnerGap,
   User,
+  Lock,
+  WarningCircle,
+  X,
 } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
@@ -52,7 +63,8 @@ export default function WaiterForm({ onBack }: { onBack: () => void }) {
   const [loadingActiveNames, setLoadingActiveNames] = useState(true);
   const [namesError, setNamesError] = useState<string | null>(null);
   const [dbError, setDbError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const [pinModal, setPinModal] = useState(createInitialPinModalState);
+  const submitting = pinModal.submitting;
   const [submittedOrderNumber, setSubmittedOrderNumber] = useState<string | null>(null);
 
   const loadActiveNames = useCallback(async () => {
@@ -181,9 +193,9 @@ export default function WaiterForm({ onBack }: { onBack: () => void }) {
   const serviceCharge = Math.round(subtotal * serviceChargeRate * 100) / 100;
   const totalAmount = subtotal + taxAmount + serviceCharge;
 
-  // Order submission
-  const handleSubmit = async () => {
-    if (submitting) return;
+  // Open PIN verification modal before submitting order
+  const handleSubmit = () => {
+    if (submitting || pinModal.open) return;
 
     if (cart.length === 0) {
       toast.error("Cart is empty. Please select at least one menu item.");
@@ -201,12 +213,33 @@ export default function WaiterForm({ onBack }: { onBack: () => void }) {
       return;
     }
 
-    setSubmitting(true);
+    setPinModal(openPinModalState());
+  };
+
+  const handleClosePinModal = () => {
+    setPinModal((prev) => closePinModalState(prev));
+  };
+
+  const handleConfirmPinSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitting) return;
+
+    const cleanName = waiterName.trim();
+    const step = beginPinSubmitState(pinModal);
+
+    if ("validationError" in step) {
+      setPinModal((prev) => ({ ...prev, pin: "", error: step.validationError }));
+      return;
+    }
+
+    setPinModal(step.nextState);
 
     try {
       // 1. Submit atomically via Supabase Waiter Service (RPC create_waiter_order)
       const res = await waiterService.submitOrder({
         waiterName: cleanName,
+        credential: step.pinToSend,
+        clientRequestId: step.requestId,
         orderType,
         tableId: null,
         tableNumber: undefined,
@@ -225,8 +258,10 @@ export default function WaiterForm({ onBack }: { onBack: () => void }) {
       });
 
       if (res.error) {
-        toast.error(`Database order submission failed: ${res.error.message}`);
-        setSubmitting(false);
+        setPinModal((prev) =>
+          finishPinSubmitFailure(prev, res.error!.message, Boolean(res.isConflict))
+        );
+        toast.error(res.error.message);
         return;
       }
 
@@ -258,13 +293,13 @@ export default function WaiterForm({ onBack }: { onBack: () => void }) {
         },
       });
 
+      setPinModal((prev) => finishPinSubmitSuccess(prev));
       setSubmittedOrderNumber(confirmedOrderNum);
       toast.success(`Order ${confirmedOrderNum} registered successfully!`);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
+      setPinModal((prev) => finishPinSubmitFailure(prev, `Order submission issue: ${msg}`, false));
       toast.error(`Order submission issue: ${msg}`);
-    } finally {
-      setSubmitting(false);
     }
   };
 
@@ -714,7 +749,7 @@ export default function WaiterForm({ onBack }: { onBack: () => void }) {
                 {/* Submit Order Button */}
                 <button
                   type="button"
-                  disabled={submitting || cart.length === 0 || !waiterName.trim() || activeWaiterNames.length === 0}
+                  disabled={submitting || pinModal.open || cart.length === 0 || !waiterName.trim() || activeWaiterNames.length === 0}
                   onClick={handleSubmit}
                   className="w-full py-3 rounded-xl font-bold text-zinc-900 text-sm flex items-center justify-center gap-2 transition hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed shadow cursor-pointer mt-4"
                   style={{ backgroundColor: "#FFC42E" }}
@@ -744,6 +779,109 @@ export default function WaiterForm({ onBack }: { onBack: () => void }) {
           </div>
         </div>
       </div>
+
+      {/* Waiter Credential Verification Modal */}
+      {pinModal.open && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[1px] p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="waiter-pin-modal-title"
+        >
+          <div className="w-full max-w-sm rounded-2xl bg-white border border-zinc-200 shadow-xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-100">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-full bg-amber-100 flex items-center justify-center">
+                  <Lock className="w-4 h-4 text-amber-700" />
+                </div>
+                <h3 id="waiter-pin-modal-title" className="text-sm font-bold text-zinc-900">
+                  Verify Waiter Identity
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={handleClosePinModal}
+                className="p-1 rounded-lg text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 disabled:opacity-40 cursor-pointer"
+                aria-label="Close verification modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmPinSubmit} className="p-5 space-y-4">
+              <div className="text-xs text-zinc-600 bg-zinc-50 rounded-lg p-3 border border-zinc-200 space-y-1">
+                <div className="flex justify-between">
+                  <span>Waiter Name:</span>
+                  <span className="font-semibold text-zinc-900">{waiterName.trim()}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Order Total:</span>
+                  <span className="font-semibold text-zinc-900">{fmtETB(totalAmount)}</span>
+                </div>
+              </div>
+
+              {pinModal.error && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 flex items-start gap-2">
+                  <WarningCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  <span>{pinModal.error}</span>
+                </div>
+              )}
+
+              <div>
+                <label htmlFor="waiter-pin-input" className="block text-xs font-semibold text-zinc-700 mb-1.5">
+                  Enter Your Waiter PIN
+                </label>
+                <input
+                  id="waiter-pin-input"
+                  type="password"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  disabled={submitting}
+                  value={pinModal.pin}
+                  onChange={(e) =>
+                    setPinModal((prev) => ({
+                      ...prev,
+                      pin: e.target.value,
+                      error: null,
+                    }))
+                  }
+                  placeholder="6+ digit numeric PIN"
+                  autoFocus
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 text-sm tracking-widest focus:outline-none focus:ring-2 focus:ring-amber-400 disabled:bg-zinc-100"
+                />
+              </div>
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={handleClosePinModal}
+                  className="flex-1 py-2.5 rounded-lg border border-zinc-200 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting || !pinModal.pin.trim()}
+                  className="flex-1 py-2.5 rounded-lg font-bold text-zinc-900 text-xs flex items-center justify-center gap-1.5 transition hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shadow-xs"
+                  style={{ backgroundColor: "#FFC42E" }}
+                >
+                  {submitting ? (
+                    <>
+                      <SpinnerGap className="w-4 h-4 animate-spin" /> Verifying...
+                    </>
+                  ) : (
+                    <>
+                      <Check className="w-4 h-4" /> Verify &amp; Submit
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
