@@ -241,7 +241,7 @@ export async function fetchCashierLiveQueue(): Promise<LiveCashierData> {
       name: item.item_name,
       price,
       qty: quantity,
-      lineTotal: Number(item.line_total ?? item.subtotal ?? price * quantity),
+      lineTotal: item.line_total == null ? price * quantity : Number(item.line_total),
       specialInstructions: item.special_instructions,
     });
     itemsByOrder.set(key, items);
@@ -257,7 +257,13 @@ export async function fetchCashierLiveQueue(): Promise<LiveCashierData> {
   }
 
   const billItemsById = new Map<string, CashierBillItem[]>();
-  for (const item of (dbBillItems || []) as CashierBillItem[]) {
+  for (const row of (dbBillItems || []) as Array<Omit<CashierBillItem, "line_total"> & { line_total?: number | null }>) {
+    const item: CashierBillItem = {
+      ...row,
+      line_total: row.line_total == null
+        ? Number(row.quantity) * Number(row.unit_price)
+        : Number(row.line_total),
+    };
     const key = String(item.bill_id);
     const items = billItemsById.get(key) || [];
     items.push(item);
@@ -555,26 +561,26 @@ export async function approveBillRequest(billRequestId: string | number): Promis
 
   const { data: existingItems, error: existingItemsError } = await supabase
     .from("bill_items")
-    .select("id,menu_item_id,item_name,quantity,unit_price,line_total")
+    .select("id,menu_item_id,item_name,quantity,unit_price")
     .eq("bill_id", bill.id);
   if (existingItemsError) {
     throwDatabaseError(
       "Check bill items",
       "bill_items",
-      "id,menu_item_id,item_name,quantity,unit_price,line_total",
+      "id,menu_item_id,item_name,quantity,unit_price",
       existingItemsError
     );
   }
 
   const { data: orderItems, error: orderItemsError } = await supabase
     .from("order_items")
-    .select("menu_item_id,item_name,quantity,unit_price,line_total")
+    .select("menu_item_id,item_name,quantity,unit_price")
     .eq("order_id", billRequest.order_id);
   if (orderItemsError) {
     throwDatabaseError(
       "Load order items",
       "order_items",
-      "menu_item_id,item_name,quantity,unit_price,line_total",
+      "menu_item_id,item_name,quantity,unit_price",
       orderItemsError
     );
   }
@@ -584,29 +590,24 @@ export async function approveBillRequest(billRequestId: string | number): Promis
     item_name: string;
     quantity: number;
     unit_price: number;
-    line_total: number;
   }) => JSON.stringify([
     item.menu_item_id == null ? null : String(item.menu_item_id),
     item.item_name,
     Number(item.quantity),
     Number(item.unit_price),
-    Number(item.line_total),
   ]);
   const expectedItems = (orderItems || []) as Array<{
     menu_item_id: string | number | null;
     item_name: string;
     quantity: number;
     unit_price: number;
-    line_total: number;
   }>;
   const remainingCounts = new Map<string, number>();
   for (const item of expectedItems) {
     if (
       !item.item_name ||
       !Number.isFinite(Number(item.quantity)) ||
-      !Number.isFinite(Number(item.unit_price)) ||
-      item.line_total == null ||
-      !Number.isFinite(Number(item.line_total))
+      !Number.isFinite(Number(item.unit_price))
     ) {
       throw new Error(`Cannot copy an invalid order item into the bill [INVALID_ORDER_ITEM]`);
     }
@@ -619,7 +620,6 @@ export async function approveBillRequest(billRequestId: string | number): Promis
     item_name: string;
     quantity: number;
     unit_price: number;
-    line_total: number;
   }>) {
     const key = itemKey(item);
     const remaining = remainingCounts.get(key) || 0;
@@ -645,14 +645,13 @@ export async function approveBillRequest(billRequestId: string | number): Promis
         item_name: item.item_name,
         quantity: item.quantity,
         unit_price: item.unit_price,
-        line_total: item.line_total,
       })))
       .select("id");
     if (insertItemsError) {
       throwDatabaseError(
         "Insert bill items",
         "bill_items",
-        "bill_id,menu_item_id,item_name,quantity,unit_price,line_total",
+        "bill_id,menu_item_id,item_name,quantity,unit_price",
         insertItemsError
       );
     }
