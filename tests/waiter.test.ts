@@ -5,7 +5,7 @@
  * and RLS error resilience.
  */
 
-import { SEED_MENU, SEED_STAFF } from "../src/data/seed.ts";
+import { SEED_STAFF } from "../src/data/seed.ts";
 import type { OrderType, TableStatus } from "../src/types/database.ts";
 import { waiterService, mapCreateWaiterOrderResult } from "../src/services/waiterService.ts";
 import {
@@ -139,8 +139,8 @@ async function runWaiterTests() {
 
   // 2. Menu Item Selection & Calculation Integrity
   console.log("\n--- 2. Menu Item Calculations & Line Items ---");
-  const burgerItem = SEED_MENU.find((m) => m.name.includes("Burger")) || SEED_MENU[0];
-  const drinkItem = SEED_MENU.find((m) => m.category === "Drinks") || SEED_MENU[1];
+  const burgerItem = { name: "Classic Beef Burger", price: 240 };
+  const drinkItem = { name: "Coca-Cola 500ml", price: 60 };
 
   const cart = [
     {

@@ -34,8 +34,13 @@ export default function Shell({ nav, children }: ShellProps) {
   const reduce = useReducedMotion();
 
   const handleSignOut = () => {
+    const isAdmin = session?.role === "admin";
     logout();
-    navigate("/login", { replace: true });
+    if (isAdmin) {
+      navigate("/admin", { replace: true });
+    } else {
+      navigate("/login", { replace: true });
+    }
   };
 
   const roleLabel = session ? session.role.charAt(0).toUpperCase() + session.role.slice(1) : "";

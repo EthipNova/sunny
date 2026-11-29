@@ -1,28 +1,4 @@
-import type { MenuItem, Staff, Order, AppState } from "../types";
-
-const IMG = {
-  classic: "/images/classic-beef-burger-8c71a987-1795288851854.webp",
-  double: "/images/double-cheeseburger-e7048554-1795288851691.webp",
-  chicken: "/images/crispy-chicken-burger-51e73d99-1795288857013.webp",
-  jalapeno: "/images/spicy-jalapeno-burger-c3bf7a1e-1795288857943.webp",
-  veggie: "/images/veggie-black-bean-burger-6177f8eb-1795288862812.webp",
-  bacon: "/images/bacon-bbq-burger-c3fa6384-1795288864000.webp",
-  fries: "/images/golden-french-fries-ad35ced1-1795288868187.webp",
-  shake: "/images/vanilla-milkshake-595f5fff-1795288869524.webp",
-};
-
-export const SEED_MENU: MenuItem[] = [
-  { id: "m1", name: "Classic Beef Burger", category: "Burgers", price: 240, description: "Juicy beef patty with lettuce, tomato & secret sauce on a sesame bun", imageUrl: IMG.classic, available: true },
-  { id: "m2", name: "Double Cheeseburger", category: "Burgers", price: 320, description: "Two beef patties with melted cheddar, pickles & special sauce", imageUrl: IMG.double, available: true },
-  { id: "m3", name: "Crispy Chicken Burger", category: "Burgers", price: 280, description: "Golden fried chicken breast with mayo & fresh lettuce in a brioche bun", imageUrl: IMG.chicken, available: true },
-  { id: "m4", name: "Spicy Jalapeño Burger", category: "Burgers", price: 300, description: "Beef patty with jalapeños, pepper jack & sriracha mayo", imageUrl: IMG.jalapeno, available: true },
-  { id: "m5", name: "Veggie Black Bean Burger", category: "Burgers", price: 260, description: "House-made black bean patty with avocado & tomato", imageUrl: IMG.veggie, available: true },
-  { id: "m6", name: "Bacon BBQ Burger", category: "Burgers", price: 420, description: "Smoky bacon, onion rings & BBQ glaze on a thick patty", imageUrl: IMG.bacon, available: true },
-  { id: "m7", name: "Golden French Fries", category: "Sides", price: 120, description: "Crispy hand-cut fries with ketchup", imageUrl: IMG.fries, available: true },
-  { id: "m8", name: "Vanilla Milkshake", category: "Sides", price: 180, description: "Thick & creamy vanilla shake topped with whipped cream", imageUrl: IMG.shake, available: true },
-  { id: "m9", name: "Coca-Cola 500ml", category: "Drinks", price: 60, description: "Ice-cold Coca-Cola bottle", available: true },
-  { id: "m10", name: "Ambo Water 500ml", category: "Drinks", price: 45, description: "Sparkling Ethiopian mineral water", available: true },
-];
+import type { Staff, Order, AppState } from "../types";
 
 export const SEED_STAFF: Staff[] = [
   { id: "s1", name: "Abebe Kebede", role: "waiter", username: "waiter1", password: "pbkdf2:100000:7de194a187ffde0e25d49b90d79e841f:8c922224298fade7fe6a9ad9c0aa085b57713f7e7fec2dd581364c02baf99312", active: true, phone: "0911-234-567" },
@@ -161,7 +137,7 @@ export const SEED_ORDERS: Order[] = [
 ];
 
 export const SEED_STATE: AppState = {
-  menu: SEED_MENU,
+  menu: [],
   staff: SEED_STAFF,
   orders: SEED_ORDERS,
   nextOrderNum: 6,

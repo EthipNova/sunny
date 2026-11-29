@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { BrowserRouter, Routes, Route, Navigate, useNavigate } from "react-router-dom";
 import { StoreProvider, useStore } from "./store/store";
 import Login from "./components/Login";
+import AdminLogin from "./components/AdminLogin";
 import Shell from "./components/Shell";
 import Waiter from "./pages/Waiter";
 import WaiterForm from "./pages/WaiterForm";
@@ -20,9 +21,23 @@ interface ProtectedRouteProps {
 }
 
 function ProtectedRoute({ allowedRole, children }: ProtectedRouteProps) {
-  const { session } = useStore();
+  const { session, authLoading } = useStore();
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-zinc-900 text-white">
+        <div className="flex flex-col items-center gap-3">
+          <div className="w-8 h-8 border-3 border-amber-400 border-t-transparent rounded-full animate-spin" />
+          <p className="text-sm font-medium text-zinc-400">Verifying session...</p>
+        </div>
+      </div>
+    );
+  }
 
   if (!session) {
+    if (allowedRole === "admin") {
+      return <AdminLoginPage />;
+    }
     return <Navigate to="/login" replace />;
   }
 
@@ -34,8 +49,36 @@ function ProtectedRoute({ allowedRole, children }: ProtectedRouteProps) {
   return <>{children}</>;
 }
 
+function AdminLoginPage() {
+  const { session, adminLogin } = useStore();
+  const navigate = useNavigate();
+
+  if (session?.role === "admin") {
+    return <Admin />;
+  }
+
+  return (
+    <AdminLogin
+      onSuccess={() => navigate("/admin", { replace: true })}
+      loginFn={adminLogin}
+    />
+  );
+}
+
 function RootRedirect() {
-  const { session } = useStore();
+  const { session, authLoading } = useStore();
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-zinc-900 text-white">
+        <div className="flex flex-col items-center gap-3">
+          <div className="w-8 h-8 border-3 border-amber-400 border-t-transparent rounded-full animate-spin" />
+          <p className="text-sm font-medium text-zinc-400">Loading...</p>
+        </div>
+      </div>
+    );
+  }
+
   if (!session) {
     return <Navigate to="/login" replace />;
   }
