@@ -43,22 +43,67 @@ export default function AdminReports() {
     menuSummary: { totalDishes: 0, availableDishes: 0, unavailableDishes: 0 },
   });
 
-  const loadReports = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+  const loadReports = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const data = await AdminReportsService.fetchReportsData();
       setDataset(data);
+      setError(null);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       setError(msg);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    loadReports();
+    void loadReports();
+
+    let timer: ReturnType<typeof setInterval> | null = null;
+    let realtimeConnected = false;
+    const stopPolling = () => {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+    const startPolling = () => {
+      if (!timer) {
+        timer = setInterval(() => {
+          if (document.visibilityState === "visible") void loadReports(true);
+        }, 15000);
+      }
+    };
+    const unsubscribe = AdminReportsService.subscribeToUpdates(
+      () => {
+        if (document.visibilityState === "visible") void loadReports(true);
+      },
+      (connected) => {
+        realtimeConnected = connected;
+        if (connected) stopPolling();
+        else if (document.visibilityState === "visible") startPolling();
+      }
+    );
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void loadReports(true);
+        if (!realtimeConnected) startPolling();
+      } else {
+        stopPolling();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    if (document.visibilityState === "visible") startPolling();
+
+    return () => {
+      unsubscribe();
+      stopPolling();
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
   }, [loadReports]);
 
   const stats = useMemo(() => computeReports(dataset, timeframe), [dataset, timeframe]);
@@ -100,7 +145,7 @@ export default function AdminReports() {
         </h3>
         <p className="text-sm text-red-700 max-w-md mx-auto mb-4">{error}</p>
         <button
-          onClick={loadReports}
+          onClick={() => void loadReports()}
           className="px-4 py-2 rounded-xl text-sm font-bold bg-red-600 text-white hover:bg-red-700 transition cursor-pointer"
         >
           Retry
@@ -120,7 +165,7 @@ export default function AdminReports() {
           <code className="text-zinc-700">menu_items</code>
         </p>
         <button
-          onClick={loadReports}
+          onClick={() => void loadReports()}
           className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-zinc-700 bg-white border border-zinc-200 hover:bg-zinc-50 transition cursor-pointer"
         >
           <ArrowsClockwise className="w-3.5 h-3.5" /> Refresh

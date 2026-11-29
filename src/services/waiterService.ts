@@ -77,6 +77,39 @@ export interface ServiceResult<T> {
   isDuplicate?: boolean;
 }
 
+interface OrderReadyError extends Error {
+  code?: string;
+}
+
+interface MarkOrderReadyResult {
+  order: Pick<OrderDb, "id" | "order_status">;
+  alreadyReady: boolean;
+}
+
+interface MarkOrderReadyResponse {
+  data: MarkOrderReadyResult | null;
+  error: OrderReadyError | null;
+  historyWarning?: OrderReadyError | null;
+  refreshRequired?: boolean;
+}
+
+function orderReadyError(message: string, code?: string): OrderReadyError {
+  const error: OrderReadyError = new Error(message);
+  if (code) error.code = code;
+  return error;
+}
+
+function isOrderStatusDb(status: unknown): status is OrderStatusDb {
+  return (
+    status === "placed" ||
+    status === "accepted" ||
+    status === "preparing" ||
+    status === "ready" ||
+    status === "served" ||
+    status === "cancelled"
+  );
+}
+
 export type CreateWaiterOrderMapping =
   | { ok: true; order: OrderDb; duplicate: boolean }
   | { ok: false; error: string; conflict: boolean };
@@ -535,6 +568,152 @@ export const waiterService = {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       return { data: null, error: new Error(msg) };
+    }
+  },
+
+  /**
+   * Mark an eligible order as ready. The database remains authoritative for
+   * whether the authenticated waiter is permitted to make this transition.
+   */
+  async markOrderReady(orderId: number): Promise<MarkOrderReadyResponse> {
+    try {
+      const { data: authData, error: authError } = await supabase.auth.getUser();
+      if (authError) {
+        return { data: null, error: orderReadyError(authError.message, authError.code) };
+      }
+      if (!authData.user) {
+        return { data: null, error: orderReadyError("No authenticated Supabase user is available.") };
+      }
+
+      const { data: current, error: readError } = await supabase
+        .from("orders")
+        .select("id, order_status")
+        .eq("id", orderId)
+        .maybeSingle();
+
+      if (readError) {
+        return { data: null, error: orderReadyError(readError.message, readError.code) };
+      }
+      if (!current) {
+        return {
+          data: null,
+          error: orderReadyError(`Order ${orderId} was not found or is no longer available.`),
+          refreshRequired: true,
+        };
+      }
+
+      const currentStatus = current.order_status;
+      if (!isOrderStatusDb(currentStatus)) {
+        return {
+          data: null,
+          error: orderReadyError(`Order ${orderId} has an unrecognized status.`),
+          refreshRequired: true,
+        };
+      }
+
+      if (currentStatus === "ready" || currentStatus === "served") {
+        return {
+          data: { order: { id: current.id, order_status: currentStatus }, alreadyReady: true },
+          error: null,
+        };
+      }
+      if (currentStatus === "cancelled") {
+        return {
+          data: null,
+          error: orderReadyError(`Order ${orderId} is cancelled and cannot be marked ready.`),
+          refreshRequired: true,
+        };
+      }
+      if (!["placed", "accepted", "preparing"].includes(currentStatus)) {
+        return {
+          data: null,
+          error: orderReadyError(`Order ${orderId} cannot be marked ready from status "${currentStatus}".`),
+          refreshRequired: true,
+        };
+      }
+
+      const { data: updatedRows, error: updateError } = await supabase
+        .from("orders")
+        .update({ order_status: "ready" })
+        .eq("id", orderId)
+        .eq("order_status", currentStatus)
+        .select("id, order_status");
+
+      if (updateError) {
+        return { data: null, error: orderReadyError(updateError.message, updateError.code) };
+      }
+
+      const updated = updatedRows?.[0];
+      if (!updated) {
+        const { data: latest, error: latestError } = await supabase
+          .from("orders")
+          .select("id, order_status")
+          .eq("id", orderId)
+          .maybeSingle();
+
+        if (latestError) {
+          return { data: null, error: orderReadyError(latestError.message, latestError.code) };
+        }
+        if (!latest) {
+          return {
+            data: null,
+            error: orderReadyError(`Order ${orderId} was not found or is no longer available.`),
+            refreshRequired: true,
+          };
+        }
+        if (latest.order_status === "cancelled") {
+          return {
+            data: null,
+            error: orderReadyError(`Order ${orderId} is cancelled and cannot be marked ready.`),
+            refreshRequired: true,
+          };
+        }
+        if (latest.order_status === "ready" || latest.order_status === "served") {
+          return {
+            data: {
+              order: { id: latest.id, order_status: latest.order_status },
+              alreadyReady: true,
+            },
+            error: null,
+          };
+        }
+        return {
+          data: null,
+          error: orderReadyError(`Order ${orderId} changed before it could be marked ready.`),
+          refreshRequired: true,
+        };
+      }
+      if (updated.order_status !== "ready") {
+        return {
+          data: null,
+          error: orderReadyError(`Order ${orderId} did not return ready status after the update.`),
+          refreshRequired: true,
+        };
+      }
+
+      const { error: historyError } = await supabase.from("order_status_history").insert({
+        order_id: orderId,
+        previous_status: currentStatus,
+        new_status: "ready",
+        changed_by: authData.user.id,
+        notes: "Marked ready by waiter.",
+      });
+
+      return {
+        data: {
+          order: { id: updated.id, order_status: "ready" },
+          alreadyReady: false,
+        },
+        error: null,
+        historyWarning: historyError
+          ? orderReadyError(historyError.message, historyError.code)
+          : null,
+      };
+    } catch (err: unknown) {
+      return {
+        data: null,
+        error: orderReadyError(err instanceof Error ? err.message : String(err)),
+      };
     }
   },
 
