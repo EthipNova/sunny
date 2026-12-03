@@ -1,4 +1,5 @@
 import { supabase } from "../lib/supabase.ts";
+import { calculateDailyPaymentRevenue } from "../utils/dailyPaymentRevenue.ts";
 
 export type ReportTimeframe = "daily" | "weekly" | "monthly" | "yearly";
 
@@ -38,6 +39,13 @@ export interface ReportPaymentRow {
   created_at: string;
 }
 
+export interface ReportBillRow {
+  id: number;
+  order_id: number;
+  status: string;
+  created_at: string;
+}
+
 export interface ReportStatusHistoryRow {
   id: number;
   order_id: number;
@@ -57,6 +65,7 @@ export interface ReportsDataset {
   orders: ReportOrderRow[];
   totalOrdersCount?: number;
   payments: ReportPaymentRow[];
+  bills: ReportBillRow[];
   statusHistory: ReportStatusHistoryRow[];
   menuSummary: ReportMenuSummary;
 }
@@ -164,6 +173,35 @@ async function fetchAllPaymentsPaginated(): Promise<ReportPaymentRow[]> {
   return allRows;
 }
 
+async function fetchAllBillsPaginated(): Promise<ReportBillRow[]> {
+  const allRows: ReportBillRow[] = [];
+  let from = 0;
+
+  while (true) {
+    const to = from + PAGE_SIZE - 1;
+    const { data, error } = await supabase
+      .from("bills")
+      .select("id, order_id, status, created_at")
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .range(from, to);
+
+    if (error) {
+      throw new Error(`Failed to load bills: ${error.message}`);
+    }
+
+    const pageRows = (data || []) as ReportBillRow[];
+    allRows.push(...pageRows);
+
+    if (pageRows.length < PAGE_SIZE) {
+      break;
+    }
+    from += PAGE_SIZE;
+  }
+
+  return allRows;
+}
+
 export class AdminReportsService {
   static subscribeToUpdates(
     onUpdate: () => void,
@@ -174,6 +212,7 @@ export class AdminReportsService {
       .on("postgres_changes", { event: "*", schema: "public", table: "orders" }, onUpdate)
       .on("postgres_changes", { event: "*", schema: "public", table: "order_items" }, onUpdate)
       .on("postgres_changes", { event: "*", schema: "public", table: "payments" }, onUpdate)
+      .on("postgres_changes", { event: "*", schema: "public", table: "bills" }, onUpdate)
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "order_status_history" },
@@ -195,13 +234,14 @@ export class AdminReportsService {
 
   /**
    * Fetch all real-time reporting data from Supabase tables:
-   * public.orders (+ order_items) with full pagination, public.payments,
+   * public.orders (+ order_items), public.payments, public.bills,
    * public.order_status_history, and public.menu_items.
    */
   static async fetchReportsData(): Promise<ReportsDataset> {
-    const [ordersResult, payments, historyRes, menuRes] = await Promise.all([
+    const [ordersResult, payments, bills, historyRes, menuRes] = await Promise.all([
       fetchAllOrdersPaginated(),
       fetchAllPaymentsPaginated(),
+      fetchAllBillsPaginated(),
       supabase
         .from("order_status_history")
         .select("id, order_id, previous_status, new_status, changed_at, notes")
@@ -224,6 +264,7 @@ export class AdminReportsService {
       orders: ordersResult.rows,
       totalOrdersCount: ordersResult.exactCount ?? ordersResult.rows.length,
       payments,
+      bills,
       statusHistory: (historyRes.data || []) as ReportStatusHistoryRow[],
       menuSummary: {
         totalDishes: menuRows.length,
@@ -242,7 +283,7 @@ export function computeReports(
   timeframe: ReportTimeframe,
   nowDate: Date = new Date()
 ): ComputedReports {
-  const { orders, payments } = dataset;
+  const { orders, payments, bills } = dataset;
 
   const startOfToday = new Date(nowDate);
   startOfToday.setHours(0, 0, 0, 0);
@@ -253,30 +294,55 @@ export function computeReports(
   const startOfMonth = new Date(nowDate.getFullYear(), nowDate.getMonth(), 1);
   const startOfYear = new Date(nowDate.getFullYear(), 0, 1);
 
-  // Revenue-recognized orders: completed or paid (and neither cancelled nor rejected)
-  const revenueOrders = orders.filter((o) => {
-    const status = (o.order_status || "").toLowerCase();
-    const payStatus = (o.payment_status || "").toLowerCase();
-    if (status === "cancelled" || status === "rejected" || payStatus === "rejected") {
-      return false;
+  const activeBillStatuses = new Set(["issued", "partially_paid", "paid"]);
+  const latestBillsByOrder = new Map<string, ReportBillRow>();
+  const activeBillsByOrder = new Map<string, ReportBillRow>();
+  const keepLatestBill = (target: Map<string, ReportBillRow>, bill: ReportBillRow): void => {
+    const key = String(bill.order_id);
+    const currentBill = target.get(key);
+    if (
+      !currentBill ||
+      new Date(bill.created_at).getTime() > new Date(currentBill.created_at).getTime()
+    ) {
+      target.set(key, bill);
     }
-    return status === "completed" || payStatus === "paid";
+  };
+
+  for (const bill of bills) {
+    keepLatestBill(latestBillsByOrder, bill);
+    if (activeBillStatuses.has((bill.status || "").toLowerCase())) {
+      keepLatestBill(activeBillsByOrder, bill);
+    }
+  }
+
+  // Partially paid bills are active too; only cancelled bills are inactive in the current status set.
+  const revenueOrders = orders.flatMap((order) => {
+    const status = (order.order_status || "").toLowerCase();
+    const payStatus = (order.payment_status || "").toLowerCase();
+    if (status === "cancelled" || status === "rejected" || payStatus === "rejected") {
+      return [];
+    }
+    const orderKey = String(order.id);
+    const activeBill = activeBillsByOrder.get(orderKey);
+    if (status !== "completed" && payStatus !== "paid" && !activeBill) return [];
+    return [{
+      order,
+      revenueTime: new Date(latestBillsByOrder.get(orderKey)?.created_at ?? order.created_at).getTime(),
+    }];
   });
 
   let totalSales = 0;
-  let dailySales = 0;
+  const dailySales = calculateDailyPaymentRevenue(payments, nowDate);
   let weeklySales = 0;
   let monthlySales = 0;
   let yearlySales = 0;
 
-  for (const o of revenueOrders) {
-    const amount = Number(o.total_amount) || 0;
-    const orderTime = new Date(o.created_at).getTime();
+  for (const { order, revenueTime } of revenueOrders) {
+    const amount = Number(order.total_amount) || 0;
     totalSales += amount;
-    if (orderTime >= startOfToday.getTime()) dailySales += amount;
-    if (orderTime >= startOfWeek.getTime()) weeklySales += amount;
-    if (orderTime >= startOfMonth.getTime()) monthlySales += amount;
-    if (orderTime >= startOfYear.getTime()) yearlySales += amount;
+    if (revenueTime >= startOfWeek.getTime()) weeklySales += amount;
+    if (revenueTime >= startOfMonth.getTime()) monthlySales += amount;
+    if (revenueTime >= startOfYear.getTime()) yearlySales += amount;
   }
 
   const avgOrderValue = revenueOrders.length > 0 ? totalSales / revenueOrders.length : 0;
@@ -337,14 +403,13 @@ export function computeReports(
       const dEnd = new Date(dStart);
       dEnd.setDate(dEnd.getDate() + 1);
 
-      const matching = revenueOrders.filter((o) => {
-        const t = new Date(o.created_at).getTime();
-        return t >= dStart.getTime() && t < dEnd.getTime();
+      const matching = revenueOrders.filter(({ revenueTime }) => {
+        return revenueTime >= dStart.getTime() && revenueTime < dEnd.getTime();
       });
 
       trendBuckets.push({
         label: dStart.toLocaleDateString("en-US", { weekday: "short" }),
-        revenue: matching.reduce((s, o) => s + (Number(o.total_amount) || 0), 0),
+        revenue: matching.reduce((s, { order }) => s + (Number(order.total_amount) || 0), 0),
         count: matching.length,
       });
     }
@@ -355,14 +420,13 @@ export function computeReports(
       const wStart = new Date(wEnd);
       wStart.setDate(wStart.getDate() - 7);
 
-      const matching = revenueOrders.filter((o) => {
-        const t = new Date(o.created_at).getTime();
-        return t >= wStart.getTime() && t < wEnd.getTime();
+      const matching = revenueOrders.filter(({ revenueTime }) => {
+        return revenueTime >= wStart.getTime() && revenueTime < wEnd.getTime();
       });
 
       trendBuckets.push({
         label: w === 0 ? "This Wk" : `${w}w ago`,
-        revenue: matching.reduce((s, o) => s + (Number(o.total_amount) || 0), 0),
+        revenue: matching.reduce((s, { order }) => s + (Number(order.total_amount) || 0), 0),
         count: matching.length,
       });
     }
@@ -371,14 +435,13 @@ export function computeReports(
       const mStart = new Date(nowDate.getFullYear(), nowDate.getMonth() - m, 1);
       const mEnd = new Date(nowDate.getFullYear(), nowDate.getMonth() - m + 1, 1);
 
-      const matching = revenueOrders.filter((o) => {
-        const t = new Date(o.created_at).getTime();
-        return t >= mStart.getTime() && t < mEnd.getTime();
+      const matching = revenueOrders.filter(({ revenueTime }) => {
+        return revenueTime >= mStart.getTime() && revenueTime < mEnd.getTime();
       });
 
       trendBuckets.push({
         label: mStart.toLocaleDateString("en-US", { month: "short" }),
-        revenue: matching.reduce((s, o) => s + (Number(o.total_amount) || 0), 0),
+        revenue: matching.reduce((s, { order }) => s + (Number(order.total_amount) || 0), 0),
         count: matching.length,
       });
     }
@@ -388,14 +451,13 @@ export function computeReports(
       const yStart = new Date(year, 0, 1);
       const yEnd = new Date(year + 1, 0, 1);
 
-      const matching = revenueOrders.filter((o) => {
-        const t = new Date(o.created_at).getTime();
-        return t >= yStart.getTime() && t < yEnd.getTime();
+      const matching = revenueOrders.filter(({ revenueTime }) => {
+        return revenueTime >= yStart.getTime() && revenueTime < yEnd.getTime();
       });
 
       trendBuckets.push({
         label: String(year),
-        revenue: matching.reduce((s, o) => s + (Number(o.total_amount) || 0), 0),
+        revenue: matching.reduce((s, { order }) => s + (Number(order.total_amount) || 0), 0),
         count: matching.length,
       });
     }
