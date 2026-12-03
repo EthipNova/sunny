@@ -1,5 +1,6 @@
 import { supabase } from "../lib/supabase";
 import type { DbOrder, DbOrderItem, DbBillRequest } from "../types/database";
+import { fmtETB } from "../types";
 import type { Order, OrderItem, OrderStatus, BillStatus, PaymentStatus, PaymentMethod } from "../types";
 
 export interface EnrichedOrderItem extends OrderItem {
@@ -478,43 +479,63 @@ export async function approveBillRequest(billRequestId: string | number): Promis
     throw new Error(`Cannot approve a rejected bill request [INVALID_STATUS]`);
   }
 
-  const { data: existingBill, error: existingBillError } = await supabase
-    .from("bills")
-    .select("*")
-    .eq("bill_request_id", billRequest.id)
-    .maybeSingle();
-  if (existingBillError) {
-    throwDatabaseError("Check existing bill", "bills", "bill_request_id", existingBillError);
-  }
-
-  let bill = existingBill as CashierBill | null;
-  if (!bill) {
-    const { data: order, error: orderError } = await supabase
-      .from("orders")
-      .select("id,subtotal,discount_amount,tax_amount,service_charge,total_amount")
-      .eq("id", billRequest.order_id)
+  const loadBillForOrder = async (): Promise<CashierBill | null> => {
+    const { data, error } = await supabase
+      .from("bills")
+      .select("*")
+      .eq("order_id", billRequest.order_id)
       .maybeSingle();
-    if (orderError) {
-      throwDatabaseError(
-        "Load order totals",
-        "orders",
-        "id,subtotal,discount_amount,tax_amount,service_charge,total_amount",
-        orderError
+    if (error) {
+      throwDatabaseError("Check existing bill", "bills", "order_id", error);
+    }
+    return data as CashierBill | null;
+  };
+
+  let bill = await loadBillForOrder();
+  let reusedBill = bill !== null;
+  const { data: order, error: orderError } = await supabase
+    .from("orders")
+    .select("id,subtotal,discount_amount,tax_amount,service_charge,total_amount")
+    .eq("id", billRequest.order_id)
+    .maybeSingle();
+  if (orderError) {
+    throwDatabaseError(
+      "Load order totals",
+      "orders",
+      "id,subtotal,discount_amount,tax_amount,service_charge,total_amount",
+      orderError
+    );
+  }
+  const orderTotals = requireReturnedRow(
+    order as {
+      id: string | number;
+      subtotal: number;
+      discount_amount: number;
+      tax_amount: number;
+      service_charge: number;
+      total_amount: number;
+    } | null,
+    "Find order",
+    "orders",
+    "id"
+  );
+
+  const ensureMatchingBillTotal = (existing: CashierBill): void => {
+    const billTotal = Number(existing.total_amount);
+    const orderTotal = Number(orderTotals.total_amount);
+    if (!Number.isFinite(billTotal) || !Number.isFinite(orderTotal)) {
+      throw new Error(`Cannot compare bill and order totals [INVALID_ORDER_TOTAL]`);
+    }
+    if (billTotal !== orderTotal) {
+      throw new Error(
+        `This order already has a bill with a different total (${fmtETB(billTotal)} vs ${fmtETB(orderTotal)}). Resolve it before approving.`
       );
     }
-    const orderTotals = requireReturnedRow(
-      order as {
-        id: string | number;
-        subtotal: number;
-        discount_amount: number;
-        tax_amount: number;
-        service_charge: number;
-        total_amount: number;
-      } | null,
-      "Find order",
-      "orders",
-      "id"
-    );
+  };
+
+  if (bill) {
+    ensureMatchingBillTotal(bill);
+  } else {
     const requiredAmounts = [
       ["subtotal", orderTotals.subtotal],
       ["discount_amount", orderTotals.discount_amount],
@@ -544,19 +565,34 @@ export async function approveBillRequest(billRequestId: string | number): Promis
       .select("*")
       .single();
     if (insertBillError) {
-      throwDatabaseError(
+      if (insertBillError.code !== "23505") {
+        throwDatabaseError(
+          "Insert bill",
+          "bills",
+          "order_id,bill_request_id,prepared_by,subtotal,discount_amount,tax_amount,service_charge,total_amount,status",
+          insertBillError
+        );
+      }
+
+      bill = await loadBillForOrder();
+      if (!bill) {
+        throwDatabaseError(
+          "Insert bill",
+          "bills",
+          "order_id,bill_request_id,prepared_by,subtotal,discount_amount,tax_amount,service_charge,total_amount,status",
+          insertBillError
+        );
+      }
+      reusedBill = true;
+      ensureMatchingBillTotal(bill);
+    } else {
+      bill = requireReturnedRow(
+        insertedBill as CashierBill | null,
         "Insert bill",
         "bills",
-        "order_id,bill_request_id,prepared_by,subtotal,discount_amount,tax_amount,service_charge,total_amount,status",
-        insertBillError
+        "id"
       );
     }
-    bill = requireReturnedRow(
-      insertedBill as CashierBill | null,
-      "Insert bill",
-      "bills",
-      "id"
-    );
   }
 
   const { data: existingItems, error: existingItemsError } = await supabase
@@ -572,93 +608,95 @@ export async function approveBillRequest(billRequestId: string | number): Promis
     );
   }
 
-  const { data: orderItems, error: orderItemsError } = await supabase
-    .from("order_items")
-    .select("menu_item_id,item_name,quantity,unit_price")
-    .eq("order_id", billRequest.order_id);
-  if (orderItemsError) {
-    throwDatabaseError(
-      "Load order items",
-      "order_items",
-      "menu_item_id,item_name,quantity,unit_price",
-      orderItemsError
-    );
-  }
-
-  const itemKey = (item: {
-    menu_item_id: string | number | null;
-    item_name: string;
-    quantity: number;
-    unit_price: number;
-  }) => JSON.stringify([
-    item.menu_item_id == null ? null : String(item.menu_item_id),
-    item.item_name,
-    Number(item.quantity),
-    Number(item.unit_price),
-  ]);
-  const expectedItems = (orderItems || []) as Array<{
-    menu_item_id: string | number | null;
-    item_name: string;
-    quantity: number;
-    unit_price: number;
-  }>;
-  const remainingCounts = new Map<string, number>();
-  for (const item of expectedItems) {
-    if (
-      !item.item_name ||
-      !Number.isFinite(Number(item.quantity)) ||
-      !Number.isFinite(Number(item.unit_price))
-    ) {
-      throw new Error(`Cannot copy an invalid order item into the bill [INVALID_ORDER_ITEM]`);
-    }
-    const key = itemKey(item);
-    remainingCounts.set(key, (remainingCounts.get(key) || 0) + 1);
-  }
-
-  for (const item of (existingItems || []) as Array<{
-    menu_item_id: string | number | null;
-    item_name: string;
-    quantity: number;
-    unit_price: number;
-  }>) {
-    const key = itemKey(item);
-    const remaining = remainingCounts.get(key) || 0;
-    if (remaining === 0) {
-      throw new Error(`Existing bill items do not match the order items [BILL_ITEMS_MISMATCH]`);
-    }
-    remainingCounts.set(key, remaining - 1);
-  }
-
-  const missingItems = expectedItems.filter((item) => {
-    const key = itemKey(item);
-    const remaining = remainingCounts.get(key) || 0;
-    if (!remaining) return false;
-    remainingCounts.set(key, remaining - 1);
-    return true;
-  });
-  if (missingItems.length) {
-    const { data: insertedItems, error: insertItemsError } = await supabase
-      .from("bill_items")
-      .insert(missingItems.map((item) => ({
-        bill_id: bill!.id,
-        menu_item_id: item.menu_item_id ?? null,
-        item_name: item.item_name,
-        quantity: item.quantity,
-        unit_price: item.unit_price,
-      })))
-      .select("id");
-    if (insertItemsError) {
+  if (!reusedBill || !existingItems?.length) {
+    const { data: orderItems, error: orderItemsError } = await supabase
+      .from("order_items")
+      .select("menu_item_id,item_name,quantity,unit_price")
+      .eq("order_id", billRequest.order_id);
+    if (orderItemsError) {
       throwDatabaseError(
-        "Insert bill items",
-        "bill_items",
-        "bill_id,menu_item_id,item_name,quantity,unit_price",
-        insertItemsError
+        "Load order items",
+        "order_items",
+        "menu_item_id,item_name,quantity,unit_price",
+        orderItemsError
       );
     }
-    if (!insertedItems || insertedItems.length !== missingItems.length) {
-      throw new Error(
-        `Insert bill items returned ${insertedItems?.length || 0} rows; expected ${missingItems.length} [ROW_COUNT_MISMATCH]`
-      );
+
+    const itemKey = (item: {
+      menu_item_id: string | number | null;
+      item_name: string;
+      quantity: number;
+      unit_price: number;
+    }) => JSON.stringify([
+      item.menu_item_id == null ? null : String(item.menu_item_id),
+      item.item_name,
+      Number(item.quantity),
+      Number(item.unit_price),
+    ]);
+    const expectedItems = (orderItems || []) as Array<{
+      menu_item_id: string | number | null;
+      item_name: string;
+      quantity: number;
+      unit_price: number;
+    }>;
+    const remainingCounts = new Map<string, number>();
+    for (const item of expectedItems) {
+      if (
+        !item.item_name ||
+        !Number.isFinite(Number(item.quantity)) ||
+        !Number.isFinite(Number(item.unit_price))
+      ) {
+        throw new Error(`Cannot copy an invalid order item into the bill [INVALID_ORDER_ITEM]`);
+      }
+      const key = itemKey(item);
+      remainingCounts.set(key, (remainingCounts.get(key) || 0) + 1);
+    }
+
+    for (const item of (existingItems || []) as Array<{
+      menu_item_id: string | number | null;
+      item_name: string;
+      quantity: number;
+      unit_price: number;
+    }>) {
+      const key = itemKey(item);
+      const remaining = remainingCounts.get(key) || 0;
+      if (remaining === 0) {
+        throw new Error(`Existing bill items do not match the order items [BILL_ITEMS_MISMATCH]`);
+      }
+      remainingCounts.set(key, remaining - 1);
+    }
+
+    const missingItems = expectedItems.filter((item) => {
+      const key = itemKey(item);
+      const remaining = remainingCounts.get(key) || 0;
+      if (!remaining) return false;
+      remainingCounts.set(key, remaining - 1);
+      return true;
+    });
+    if (missingItems.length) {
+      const { data: insertedItems, error: insertItemsError } = await supabase
+        .from("bill_items")
+        .insert(missingItems.map((item) => ({
+          bill_id: bill!.id,
+          menu_item_id: item.menu_item_id ?? null,
+          item_name: item.item_name,
+          quantity: item.quantity,
+          unit_price: item.unit_price,
+        })))
+        .select("id");
+      if (insertItemsError) {
+        throwDatabaseError(
+          "Insert bill items",
+          "bill_items",
+          "bill_id,menu_item_id,item_name,quantity,unit_price",
+          insertItemsError
+        );
+      }
+      if (!insertedItems || insertedItems.length !== missingItems.length) {
+        throw new Error(
+          `Insert bill items returned ${insertedItems?.length || 0} rows; expected ${missingItems.length} [ROW_COUNT_MISMATCH]`
+        );
+      }
     }
   }
 

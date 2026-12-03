@@ -25,6 +25,7 @@ import {
   Database,
 } from "@phosphor-icons/react";
 import { toast } from "sonner";
+import { calculateDailyPaymentRevenue } from "../utils/dailyPaymentRevenue";
 import {
   fetchCashierLiveQueue,
   subscribeCashierLiveQueue,
@@ -47,6 +48,16 @@ type QueueTab = "all_active" | "awaiting_payment" | "bill_requests" | "in_kitche
 
 function isCurrentKitchenStatus(status: string): boolean {
   return CHEF_LIVE_STATUSES.some((liveStatus) => liveStatus === status);
+}
+
+function isAwaitingPaymentOrder(order: EnrichedOrder): boolean {
+  const billStatus = order.billRecord?.status;
+  const paymentStatus = order.payment.status;
+  return (
+    order.status !== "cancelled" &&
+    (billStatus === "issued" || billStatus === "partially_paid") &&
+    (paymentStatus === "pending" || paymentStatus === "verified")
+  );
 }
 
 export default function Cashier({ onPay }: CashierProps) {
@@ -125,6 +136,12 @@ export default function Cashier({ onPay }: CashierProps) {
   const pendingOrders = allOrders.filter(
     (o) => isCurrentKitchenStatus(o.status) && o.payment.status !== "paid"
   );
+  const awaitingPaymentOrders = allOrders.filter(isAwaitingPaymentOrder);
+  const allActiveOrders = allOrders.filter(
+    (order) =>
+      isAwaitingPaymentOrder(order) ||
+      (isCurrentKitchenStatus(order.status) && order.payment.status !== "paid")
+  );
   const pendingBillRequests = billRequests.filter((b) => b.status === "pending" || b.status === "requested");
   const unpaidServed = allOrders.filter((o) => o.status === "served" && o.payment.status !== "paid");
   const inKitchen = allOrders.filter(
@@ -132,23 +149,24 @@ export default function Cashier({ onPay }: CashierProps) {
   );
   const paid = allOrders.filter((o) => o.payment.status === "paid");
 
-  const todayRevenue = paid
-    .filter((o) => o.payment.paidAt && o.payment.paidAt > Date.now() - 86400000)
-    .reduce((s, o) => s + o.total, 0);
+  const todayRevenue = calculateDailyPaymentRevenue(
+    allOrders.flatMap((order) => order.payments)
+  );
 
   const unpaidTotal = unpaidServed.reduce((s, o) => s + paymentBalance(o), 0);
 
   // ─── Filter & Search Logic ───
   const filteredOrders = useMemo(() => {
-    return allOrders.filter((order) => {
+    const visibleOrders = allOrders.filter((order) => {
       // 1. Tab filter
       if (
         activeTab === "all_active" &&
+        !isAwaitingPaymentOrder(order) &&
         (!isCurrentKitchenStatus(order.status) || order.payment.status === "paid")
       ) {
         return false;
       }
-      if (activeTab === "awaiting_payment" && (order.status !== "served" || order.payment.status === "paid")) return false;
+      if (activeTab === "awaiting_payment" && !isAwaitingPaymentOrder(order)) return false;
       if (activeTab === "bill_requests" && order.bill.status !== "requested") return false;
       if (
         activeTab === "in_kitchen" &&
@@ -170,7 +188,38 @@ export default function Cashier({ onPay }: CashierProps) {
 
       return true;
     });
-  }, [allOrders, activeTab, searchQuery]);
+
+    if (activeTab !== "all_active") return visibleOrders;
+
+    const approvedAtByOrder = new Map<string, number>();
+    for (const request of billRequests) {
+      if (request.status !== "approved" || !request.reviewed_at) continue;
+      const reviewedAt = new Date(request.reviewed_at).getTime();
+      if (!Number.isFinite(reviewedAt)) continue;
+
+      const orderId = String(request.order_id);
+      const currentReviewedAt = approvedAtByOrder.get(orderId);
+      if (currentReviewedAt === undefined || reviewedAt > currentReviewedAt) {
+        approvedAtByOrder.set(orderId, reviewedAt);
+      }
+    }
+
+    const approvalTime = (order: EnrichedOrder): number => {
+      const reviewedAt = approvedAtByOrder.get(order.rawId);
+      if (reviewedAt !== undefined) return reviewedAt;
+      const billCreatedAt = order.billRecord?.created_at;
+      const createdAt = billCreatedAt ? new Date(billCreatedAt).getTime() : 0;
+      return Number.isFinite(createdAt) ? createdAt : 0;
+    };
+
+    return visibleOrders.sort((a, b) => {
+      const aIsAwaitingPayment = isAwaitingPaymentOrder(a);
+      const bIsAwaitingPayment = isAwaitingPaymentOrder(b);
+      if (aIsAwaitingPayment !== bIsAwaitingPayment) return aIsAwaitingPayment ? -1 : 1;
+      if (!aIsAwaitingPayment) return 0;
+      return approvalTime(b) - approvalTime(a);
+    });
+  }, [allOrders, billRequests, activeTab, searchQuery]);
 
   // ─── Bill Request Actions ───
   const handleApproveBill = async (billId: string | number, orderNum: string) => {
@@ -502,8 +551,8 @@ export default function Cashier({ onPay }: CashierProps) {
       {/* Queue Filter Tabs */}
       <div className="flex gap-2 mb-4 overflow-x-auto pb-1 text-sm">
         {[
-          { id: "all_active" as QueueTab, label: "All Active", count: pendingOrders.length, icon: Coins },
-          { id: "awaiting_payment" as QueueTab, label: "Awaiting Payment", count: unpaidServed.length, icon: CreditCard },
+          { id: "all_active" as QueueTab, label: "All Active", count: allActiveOrders.length, icon: Coins },
+          { id: "awaiting_payment" as QueueTab, label: "Awaiting Payment", count: awaitingPaymentOrders.length, icon: CreditCard },
           { id: "bill_requests" as QueueTab, label: "Bill Requested", count: pendingBillRequests.length, icon: Receipt },
           { id: "in_kitchen" as QueueTab, label: "In Kitchen", count: inKitchen.length, icon: CookingPot },
           { id: "completed" as QueueTab, label: "Completed", count: paid.length, icon: CheckCircle },

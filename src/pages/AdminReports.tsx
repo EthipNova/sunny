@@ -39,6 +39,7 @@ export default function AdminReports() {
   const [dataset, setDataset] = useState<ReportsDataset>({
     orders: [],
     payments: [],
+    bills: [],
     statusHistory: [],
     menuSummary: { totalDishes: 0, availableDishes: 0, unavailableDishes: 0 },
   });
